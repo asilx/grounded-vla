@@ -111,9 +111,11 @@ grounded-vla-pick-place \
 The check uses the rollout's scene setup and reads one observation after the usual
 camera warm-up. It submits zero robot actions. `scene-check.json` contains the
 camera shapes, named joint positions, object, goal and TCP positions, gripper
-orientation and aperture, and the force on each finger and the support. `ready`
-becomes true when the readers accept the measurements and the initial sample
-shows the object on its support without a bilateral grasp.
+orientation and aperture, and the force on each finger and the support. A ready
+scene has a supported object without a bilateral grasp, and every measured joint
+lies within its configured limits. The executor checks the same limits before
+resuming. A joint-limit error names the joint, its measured position and the
+allowed range.
 
 After the output directory is created, a simulator or sensor failure exits with
 a nonzero status and saves the error and any measurements already read. For low

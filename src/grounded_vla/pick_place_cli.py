@@ -58,6 +58,7 @@ def _check_scene(sim_config, task_config, out, *, gui):
             report["measurement"] = asdict(sample)
             report["gripper_width_m"] = sample.width
             validate_initial_sample(sample, task_config)
+            sim_config.validate_measured_joint_limits(observation.state)
         report["ready"] = True
     except BaseException as exc:
         report.update(error_type=type(exc).__name__, error=str(exc))

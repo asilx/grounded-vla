@@ -5,6 +5,10 @@
 - Add `grounded-vla-pick-place --check-scene` to inspect the initial measured
   scene before connecting a policy. The command writes a separate diagnostic
   with joint positions, TCP geometry, contact forces and any startup error.
+- Check the measured joint limits during scene inspection and executor resume.
+  A failing scene check retains the observation and reports the joint and its limits.
+- Require exactly one cargo position and a three-coordinate gripper origin
+  before computing the TCP position from native scene measurements.
 
 ## Unreleased — trustworthy pick/place evidence and replay
 

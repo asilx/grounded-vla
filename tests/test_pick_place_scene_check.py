@@ -10,7 +10,11 @@ import numpy as np
 import pytest
 
 from grounded_vla import pick_place_cli
-from grounded_vla.backends.isaacsim import IsaacSimEnvironment, SimObservation
+from grounded_vla.backends.isaacsim import (
+    IsaacSimEnvironment,
+    SimObservation,
+    SimulationBackendError,
+)
 from grounded_vla.benchmarks.isaac_pick_place import aggregate
 from grounded_vla.perception.isaac_scene import IsaacSceneReader
 
@@ -46,6 +50,9 @@ def check_cli(tmp_path, monkeypatch):
         ("bilateral_grasp", "without a bilateral grasp"),
         ("stale_tick", "share the physics tick"),
         ("missing_filter", "contact vectors"),
+        ("joint_limit", "panda_joint4=0.0"),
+        ("short_gripper_position", "gripper_position"),
+        ("extra_cargo", "cargo position"),
     ],
 )
 def test_check_first_observation(check_cli, monkeypatch, fault, error):
@@ -58,11 +65,15 @@ def test_check_first_observation(check_cli, monkeypatch, fault, error):
         forces[0, :2, 0] = (1, -1)
     if fault == "missing_filter":
         forces = forces[:, :2]
+    cargo_positions = [[0.45, 0, 0.42]]
+    if fault == "extra_cargo":
+        cargo_positions.append([0.7, 0, 0.42])
     cargo = SimpleNamespace(
-        get_world_poses=lambda: ([[0.45, 0, 0.42]], [[1, 0, 0, 0]]),
+        get_world_poses=lambda: (cargo_positions, [[1, 0, 0, 0]] * len(cargo_positions)),
         get_contact_force_matrix=Mock(return_value=forces),
     )
-    gripper = SimpleNamespace(get_world_pose=lambda: ([0.45, 0, 0.32], [1, 0, 0, 0]))
+    gripper_position = [0.32] if fault == "short_gripper_position" else [0.45, 0, 0.32]
+    gripper = SimpleNamespace(get_world_pose=lambda: (gripper_position, [1, 0, 0, 0]))
     goal = SimpleNamespace(get_world_pose=lambda: ([0.45, 0.15, 0.42], [1, 0, 0, 0]))
     monkeypatch.setattr(
         IsaacSceneReader,
@@ -72,9 +83,10 @@ def test_check_first_observation(check_cli, monkeypatch, fault, error):
         ),
     )
     environment = Mock(spec=IsaacSimEnvironment)
+    joint4 = 0.0 if fault == "joint_limit" else -2.2
     environment.observe.return_value = SimObservation(
         0.2 if fault == "stale_tick" else world.current_time,
-        np.array([0, -0.4, 0, -2.2, 0, 1.8, 0.8, 0.02, 0.02], dtype=np.float32),
+        np.array([0, -0.4, 0, joint4, 0, 1.8, 0.8, 0.02, 0.02], dtype=np.float32),
         {"base_0_rgb": np.zeros((224, 224, 3), np.uint8)},
     )
 
@@ -85,7 +97,8 @@ def test_check_first_observation(check_cli, monkeypatch, fault, error):
 
     monkeypatch.setattr(IsaacSimEnvironment, "from_config", create)
     if error:
-        with pytest.raises(ValueError, match=error):
+        error_type = SimulationBackendError if fault == "joint_limit" else ValueError
+        with pytest.raises(error_type, match=error):
             pick_place_cli.main()
     else:
         pick_place_cli.main()
@@ -95,10 +108,12 @@ def test_check_first_observation(check_cli, monkeypatch, fault, error):
     report = json.loads(path.read_text())
     assert report["ready"] is (error is None)
     assert report["observation"]["camera_shapes"] == {"base_0_rgb": [224, 224, 3]}
-    assert report["observation"]["joint_positions"]["panda_joint4"] == pytest.approx(-2.2)
+    assert report["observation"]["joint_positions"]["panda_joint4"] == pytest.approx(joint4)
     if error:
         assert error in report["error"]
-    if fault in {"none", "no_support", "bilateral_grasp"}:
+    if fault == "joint_limit":
+        assert "[-3.0718, -0.0698]" in report["error"]
+    if fault in {"none", "no_support", "bilateral_grasp", "joint_limit"}:
         measured = report["measurement"]
         assert measured["timestamp"] == report["observation"]["timestamp"]
         assert measured["support_force"] == forces[0, 2, 2]

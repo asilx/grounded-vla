@@ -95,6 +95,18 @@ class IsaacSimConfig:
         # Include order in the wire contract: equal dimensions do not imply equal semantics.
         return "absolute_joint_positions[" + ",".join(self.joint_names) + "]"
 
+    def validate_measured_joint_limits(self, positions):
+        """Check a measured state in the configured joint order before a hold."""
+        for name, position, lower, upper in zip(
+            self.joint_names, positions, self.lower_limits, self.upper_limits, strict=True
+        ):
+            measured = float(position)
+            if not lower <= measured <= upper:
+                raise SimulationBackendError(
+                    f"Measured {name}={measured} is outside configured joint limits "
+                    f"[{lower}, {upper}]"
+                )
+
     @classmethod
     def load(cls, path):
         path = Path(path).resolve()
@@ -325,8 +337,7 @@ class IsaacSimEnvironment:
             return
         try:
             state = self._positions()
-            if np.any(state < self.config.lower_limits) or np.any(state > self.config.upper_limits):
-                raise SimulationBackendError("Cannot resume outside configured joint limits")
+            self.config.validate_measured_joint_limits(state)
             if self.action_guard is not None:
                 self.action_guard(state.copy(), state.copy())
             self.robot.apply_action(

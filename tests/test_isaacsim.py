@@ -6,7 +6,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from grounded_vla.backends.isaacsim import CameraNotReady, IsaacSimConfig, IsaacSimEnvironment
+from grounded_vla.backends.isaacsim import (
+    CameraNotReady,
+    IsaacSimConfig,
+    IsaacSimEnvironment,
+    SimulationBackendError,
+)
 from grounded_vla.backends.openpi import PolicyBackendError
 from grounded_vla.simulation import CanonicalSimPolicy, GraphSnapshot, run_rollout
 from grounded_vla.training.recording import EpisodeRecorder
@@ -105,6 +110,22 @@ def test_resume_guard_failure_keeps_world_paused(env):
     assert env._paused and env.world.paused and not env.robot.commands
 
 
+@pytest.mark.parametrize("joint_b", [-1.01, 1.01])
+def test_resume_reports_the_out_of_range_joint_before_submitting_a_hold(env, joint_b):
+    env.robot.q[env.robot.dof_names.index("joint_b")] = joint_b
+    env.pause()
+    with pytest.raises(SimulationBackendError, match="joint_b"):
+        env.resume()
+    assert env.world.paused and not env.robot.commands
+
+
+def test_resume_accepts_joints_at_the_configured_limits(env):
+    env.robot.q[env.indices] = [-1, 1]
+    env.pause()
+    env.resume()
+    np.testing.assert_array_equal(env.robot.commands[-1].joint_positions, [-1, 1])
+
+
 @pytest.fixture
 def env():
     world, robot = World(), Robot()
@@ -177,8 +198,6 @@ def test_render_wait_cannot_fabricate_freshness_or_advance_clock(env):
     with pytest.raises(CameraNotReady):
         env.observe()
     assert calls == [0.01] * 4 and env.world.current_time == 0.01
-    from grounded_vla.backends.isaacsim import SimulationBackendError
-
     env.render_update = lambda: setattr(env.world, "current_time", 0.02)
     with pytest.raises(SimulationBackendError, match="advanced"):
         env.observe()

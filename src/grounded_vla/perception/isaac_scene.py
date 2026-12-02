@@ -271,16 +271,20 @@ class IsaacSceneReader:
         if not math.isclose(stamp, observation.timestamp, abs_tol=1e-8, rel_tol=0):
             raise ValueError("Scene and camera/joint observation must share the physics tick")
         positions, _ = self.cargo.get_world_poses()
+        positions = np.asarray(positions)
+        if positions.shape != (1, 3):
+            raise ValueError("Expected one cargo position with shape (1, 3)")
         position, orientation = self.gripper.get_world_pose()
+        gripper_origin = vector(position, 3, "gripper_position")
         goal, _ = self.goal.get_world_pose()
         forces = np.asarray(self.cargo.get_contact_force_matrix(dt=self.world.get_physics_dt()))
         if forces.shape != (1, 3, 3) or not np.isfinite(forces).all():
             raise ValueError("Expected measured cargo contact vectors for two fingers and support")
-        position = np.asarray(position) + rotation(orientation) @ self.config.gripper_offset
+        tcp_position = np.add(gripper_origin, rotation(orientation) @ self.config.gripper_offset)
         return SceneSample(
             stamp,
-            np.asarray(positions)[0],
-            position,
+            positions[0],
+            tcp_position,
             goal,
             orientation,
             np.asarray(observation.state)[list(self.finger_indices)],
