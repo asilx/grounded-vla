@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 from dataclasses import asdict, replace
+from decimal import Decimal
 from types import SimpleNamespace
 
 import numpy as np
@@ -376,6 +377,12 @@ def test_native_reader_checks_force_shape_units_and_same_tick(config):
     cargo.get_contact_force_matrix = lambda **kw: np.zeros((1, 2, 3))
     with pytest.raises(ValueError, match="contact vectors"):
         reader.read(obs)
+    cargo.get_contact_force_matrix = lambda **kw: np.ones((1, 3, 3), dtype=bool)
+    with pytest.raises(ValueError, match="contact vectors"):
+        reader.read(obs)
+    cargo.get_contact_force_matrix = lambda **kw: [[[True, 0, 0], [-1, 0, 0], [0, 0, 2]]]
+    with pytest.raises(ValueError, match="contact vectors"):
+        reader.read(obs)
 
 
 def test_evaluation_counts_failed_attempts_and_rejects_duplicate_paths(tmp_path):
@@ -636,10 +643,38 @@ def test_replay_rejects_invalid_measurements_with_location(config, tmp_path, fau
 
 
 @pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("support_force", True),
+        ("finger_forces", [True, 2.0]),
+        ("finger_forces", ["2", "2"]),
+        ("timestamp", False),
+    ],
+)
+def test_replay_requires_numbers_for_physical_measurements(config, tmp_path, field, value):
+    rows = [asdict(row) for row in trajectory()]
+    rows[0][field] = value
+    path = tmp_path / "scene-measurements.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with pytest.raises(ValueError, match=rf":1:.*{field}"):
+        replay_measurements(path, config)
+
+
+def test_scene_sample_normalizes_real_numeric_inputs_for_recording():
+    row = sample(np.array(0.25), forces=(np.int64(2), Decimal("2.5")), support=np.float32(1.5))
+    saved = json.loads(json.dumps(asdict(row)))
+    assert saved["timestamp"] == 0.25
+    assert saved["finger_forces"] == [2, 2.5]
+    assert saved["support_force"] == 1.5
+
+
+@pytest.mark.parametrize(
     "fault", ["digest", "count", "legacy_count", "truncated", "missing_config"]
 )
 def test_audit_failure_cannot_remove_a_run_from_the_denominator(config, tmp_path, fault):
-    path = recorded_run(tmp_path / "run", config, trajectory())
+    path = recorded_run(
+        tmp_path / "run", config, trajectory(), measurement_source="isaac_ground_truth"
+    )
     result = json.loads(path.read_text())
     if fault == "digest":
         result["scene_measurements"]["sha256"] = "wrong"
@@ -657,6 +692,19 @@ def test_audit_failure_cannot_remove_a_run_from_the_denominator(config, tmp_path
     score = aggregate([path], verify_measurements=True)
     assert score["started_runs"] == 1 and score["successful_runs"] == 0
     assert score["verification_error_runs"] == 1
+    assert score["runs"][0]["measurement_source"] is None
+    assert score["groups"][0]["measurement_source"] is None
+
+
+def test_verified_source_comes_from_replay_even_if_the_summary_label_is_invalid(config, tmp_path):
+    path = recorded_run(
+        tmp_path / "run", config, trajectory(), physical_measurements={"measurement_source": 17}
+    )
+    verified = aggregate([path], verify_measurements=True)
+    assert verified["successful_runs"] == 1
+    assert verified["groups"][0]["measurement_source"] == "cpu_measurement_fixture"
+    with pytest.raises(ValueError, match="provenance"):
+        aggregate([path])
 
 
 def test_replay_supports_existing_records_without_artifact_digest(config, tmp_path):
@@ -665,6 +713,26 @@ def test_replay_supports_existing_records_without_artifact_digest(config, tmp_pa
     result.pop("scene_measurements")
     path.write_text(json.dumps(result))
     assert aggregate([path], verify_measurements=True)["successful_runs"] == 1
+
+
+def test_result_symlinks_replay_their_own_runs_measurements(config, tmp_path):
+    success = recorded_run(tmp_path / "success", config, trajectory())
+    stalled = recorded_run(tmp_path / "stalled", config, [sample(0)])
+    legacy = json.loads(stalled.read_text())
+    legacy.pop("scene_measurements")
+    stalled.write_text(json.dumps(legacy))
+
+    success_link = tmp_path / "latest.json"
+    success_link.symlink_to(success)
+    stalled_link = success.parent / "other-result.json"
+    stalled_link.symlink_to(stalled)
+    report = aggregate([success_link, stalled_link], verify_measurements=True)
+    assert report["verification_error_runs"] == 0
+    assert [run["success"] for run in report["runs"]] == [True, False]
+    assert report["runs"][1]["replayed_measurements"]["measurement_samples"] == 1
+    assert report["runs"][0]["path"] == str(success_link)
+    with pytest.raises(ValueError, match="distinct"):
+        aggregate([success, success_link], verify_measurements=True)
 
 
 def test_evaluation_cli_does_not_import_torch_or_isaac(config, tmp_path):

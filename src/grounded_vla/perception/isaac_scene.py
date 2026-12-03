@@ -9,16 +9,31 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
+from decimal import Decimal
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
 
 
+def _finite_number(value, name):
+    if isinstance(value, np.ndarray) and value.ndim == 0:
+        value = value[()]
+    if (
+        isinstance(value, (bool, np.bool_))
+        or not isinstance(value, (Real, Decimal))
+        or not math.isfinite(value)
+    ):
+        raise ValueError(f"{name} requires finite numeric values")
+    return float(value)
+
+
 def vector(value, size, name):
-    result = np.asarray(value, dtype=float)
-    if result.shape != (size,) or not np.isfinite(result).all():
+    # NumPy would otherwise convert [True, 2.0] to floats before validation.
+    result = np.asarray(value, dtype=object)
+    if result.shape != (size,):
         raise ValueError(f"{name} must have {size} finite components")
-    return tuple(float(x) for x in result)
+    return tuple(_finite_number(component, name) for component in result)
 
 
 def rotation(quaternion):
@@ -45,8 +60,11 @@ class SceneSample:
     source: str = "isaac_ground_truth"
 
     def __post_init__(self):
-        if not math.isfinite(self.timestamp) or self.timestamp < 0:
-            raise ValueError("Invalid scene timestamp")
+        for name in ("timestamp", "support_force"):
+            value = _finite_number(getattr(self, name), name)
+            if value < 0:
+                raise ValueError(f"{name} must be nonnegative")
+            object.__setattr__(self, name, value)
         for name, size in (
             ("object_position", 3),
             ("gripper_position", 3),
@@ -58,12 +76,7 @@ class SceneSample:
             object.__setattr__(self, name, vector(getattr(self, name), size, name))
         if not np.isclose(np.linalg.norm(self.gripper_orientation), 1, atol=1e-4):
             raise ValueError("Expected normalized wxyz gripper quaternion")
-        if (
-            min(self.finger_positions) < 0
-            or min(self.finger_forces) < 0
-            or not math.isfinite(self.support_force)
-            or self.support_force < 0
-        ):
+        if min(self.finger_positions) < 0 or min(self.finger_forces) < 0:
             raise ValueError("Invalid measured finger positions or contact forces")
         if not isinstance(self.source, str) or not self.source:
             raise ValueError("Measurement provenance is required")
@@ -267,19 +280,22 @@ class IsaacSceneReader:
         return cls(config, world, cargo, gripper, goal, list(joint_names))
 
     def read(self, observation):
-        stamp = float(self.world.current_time)
+        stamp = _finite_number(self.world.current_time, "timestamp")
         if not math.isclose(stamp, observation.timestamp, abs_tol=1e-8, rel_tol=0):
             raise ValueError("Scene and camera/joint observation must share the physics tick")
         positions, _ = self.cargo.get_world_poses()
-        positions = np.asarray(positions)
+        positions = np.asarray(positions, dtype=object)
         if positions.shape != (1, 3):
             raise ValueError("Expected one cargo position with shape (1, 3)")
         position, orientation = self.gripper.get_world_pose()
         gripper_origin = vector(position, 3, "gripper_position")
         goal, _ = self.goal.get_world_pose()
-        forces = np.asarray(self.cargo.get_contact_force_matrix(dt=self.world.get_physics_dt()))
-        if forces.shape != (1, 3, 3) or not np.isfinite(forces).all():
+        forces = np.asarray(
+            self.cargo.get_contact_force_matrix(dt=self.world.get_physics_dt()), dtype=object
+        )
+        if forces.shape != (1, 3, 3):
             raise ValueError("Expected measured cargo contact vectors for two fingers and support")
+        magnitudes = [np.linalg.norm(vector(row, 3, "cargo contact vectors")) for row in forces[0]]
         tcp_position = np.add(gripper_origin, rotation(orientation) @ self.config.gripper_offset)
         return SceneSample(
             stamp,
@@ -287,7 +303,7 @@ class IsaacSceneReader:
             tcp_position,
             goal,
             orientation,
-            np.asarray(observation.state)[list(self.finger_indices)],
-            np.linalg.norm(forces[0, :2], axis=-1),
-            float(np.linalg.norm(forces[0, 2])),
+            np.asarray(observation.state, dtype=object)[list(self.finger_indices)],
+            magnitudes[:2],
+            magnitudes[2],
         )

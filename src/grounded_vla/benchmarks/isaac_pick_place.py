@@ -159,25 +159,26 @@ def _counts(runs):
 def aggregate(paths, *, verify_measurements=False):
     """Each supplied run counts, including startup errors and all retry attempts."""
     paths = list(paths)
-    if not paths or len({Path(p).resolve() for p in paths}) != len(paths):
+    resolved_paths = [Path(path).resolve() for path in paths]
+    if not paths or len(set(resolved_paths)) != len(paths):
         raise ValueError("Provide distinct run result paths")
-    runs = [json.loads(Path(p).read_text()) for p in paths]
-    if any(
-        not isinstance(r, dict) or r.get("format") != "grounded-vla-pick-place-v1" for r in runs
-    ):
-        raise ValueError("Unknown pick/place result format")
     scored = []
     groups = {}
-    for path, run in zip(paths, runs, strict=True):
+    for path, result_path in zip(paths, resolved_paths, strict=True):
+        run = json.loads(result_path.read_text())
+        if not isinstance(run, dict) or run.get("format") != "grounded-vla-pick-place-v1":
+            raise ValueError("Unknown pick/place result format")
         scenario = run.get("scenario", "unspecified")
         if scenario not in {"nominal", "target-shift", "unspecified"}:
             raise ValueError(f"Unknown pick/place scenario: {scenario!r}")
         eligible = scenario != "target-shift" or run.get("perturbation_applied") is True
         physical = run.get("physical_measurements", {})
-        source = physical.get("measurement_source") if isinstance(physical, dict) else None
-        source = source or run.get("measurement_source")
-        if source is not None and not isinstance(source, str):
-            raise ValueError("Measurement provenance must be a string")
+        source = None
+        if not verify_measurements:
+            source = physical.get("measurement_source") if isinstance(physical, dict) else None
+            source = source or run.get("measurement_source")
+            if source is not None and not isinstance(source, str):
+                raise ValueError("Measurement provenance must be a string")
         record = {
             "path": str(path),
             "seed": run.get("seed"),
@@ -193,7 +194,7 @@ def aggregate(paths, *, verify_measurements=False):
         if verify_measurements:
             try:
                 measurements = replay_measurements(
-                    Path(path).parent / "scene-measurements.jsonl",
+                    result_path.with_name("scene-measurements.jsonl"),
                     PickPlaceConfig(**run["task_config"]),
                 )
                 saved = run.get("scene_measurements")

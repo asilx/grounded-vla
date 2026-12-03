@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — pick/place measurement audit
+
+- Reject boolean contact flags and numeric strings in raw physical measurements.
+- Resolve linked result files before locating their recordings. Assign verified
+  source groups from the audited measurements and retain failed audits under an unknown source.
+
 ## Unreleased — pick/place scene check
 
 - Add `grounded-vla-pick-place --check-scene` to inspect the initial measured

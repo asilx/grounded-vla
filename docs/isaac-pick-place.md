@@ -217,10 +217,13 @@ python -m grounded_vla.benchmarks.isaac_pick_place \
 ~~~
 
 With `--verify-measurements`, the evaluator reconstructs typed samples from each
-sibling `scene-measurements.jsonl`, using the saved `task_config`. It ignores
-recorded predicates, critic scores and claimed physical outcomes. The replay needs
+run's `scene-measurements.jsonl`, using the saved `task_config`. When a result
+path is a symbolic link, the evaluator reads the recording beside the link target.
+Replay ignores recorded predicates, critic scores and claimed physical outcomes. It needs
 only NumPy (`pip install -e '.[simulation]'`), without PyTorch, Isaac or a policy
-server. Nonfinite, malformed, out-of-order, repeated and mixed-source observations
+server. Record physical measurements as JSON numbers, with forces in newtons.
+For boolean flags or quoted numbers, the error identifies the field and line.
+Nonfinite, malformed, out-of-order, repeated and mixed-source observations
 are rejected, with a file and line number. Saved digests/counts are checked when
 present. Older records without digests can still be replayed. Digests detect
 changed bytes; they do not authenticate the sensor or attest to real physics.
@@ -233,9 +236,10 @@ turn a failed runtime into a successful run. Without the flag, `score_mode` is
 `reported` and the aggregator trusts stored outcomes. Revised raw scoring is
 explicitly identified as `grounded-vla-pick-place-measurements-v2`.
 
-The report includes overall counts and separate groups by scenario and measurement
-source. Startup failures with no observations have an unknown source; retain that
-group and the overall denominator when reporting results. The aggregator cannot
+The report includes overall counts and groups by scenario and measurement source.
+In verified mode only a recording that passes replay and its integrity checks
+supplies a source label. Failed audits count in the unknown-source group
+(`measurement_source: null`) and in the overall denominator. The aggregator cannot
 discover attempts omitted by the caller or deduplicate copied result files under
 new names. These are oracle-control metrics, not learned-perception or real-robot
 generalization measurements. CPU fixture records retain their own source label.
