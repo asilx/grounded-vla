@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from dataclasses import asdict, replace
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -759,6 +761,86 @@ def test_evaluation_cli_does_not_import_torch_or_isaac(config, tmp_path):
     assert json.loads(output.read_text())["successful_runs"] == 1
 
 
+def test_abrupt_exit_during_startup_leaves_a_countable_result(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setenv("PYTHONPATH", str(root / "src"), prepend=os.pathsep)
+    (tmp_path / "isaacsim.py").write_text(
+        "import os\ndef SimulationApp(options):\n    os._exit(23)\n"
+    )
+    out = tmp_path / "run"
+    process = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "grounded_vla.pick_place_cli",
+            str(root / "configs/isaac-pick-place.example.json"),
+            str(root / "configs/pick-place.example.json"),
+            "--no-critic",
+            "--scenario",
+            "target-shift",
+            "--seed",
+            "7",
+            "--out",
+            str(out),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert process.returncode == 23, process.stderr
+    path = out / "result.json"
+    result = json.loads(path.read_text())
+    assert result["reason"] == "incomplete" and result["task_success"] is False
+    assert result["seed"] == 7 and result["scenario"] == "target-shift"
+    report = aggregate([path], verify_measurements=True)
+    assert report["started_runs"] == report["incomplete_runs"] == 1
+    assert report["successful_runs"] == report["verification_error_runs"] == 0
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_incomplete_run_counts_even_with_a_successful_partial_recording(config, tmp_path, verify):
+    good = recorded_run(
+        tmp_path / "good", config, trajectory(), measurement_source="cpu_measurement_fixture"
+    )
+    partial = recorded_run(
+        tmp_path / "partial",
+        config,
+        trajectory(),
+        reason="incomplete",
+        measurement_source="isaac_ground_truth",
+    )
+    report = aggregate([good, partial], verify_measurements=verify)
+    assert report["success_rate"] == 0.5
+    assert report["started_runs"] == 2 and report["incomplete_runs"] == 1
+    assert report["error_runs"] == report["verification_error_runs"] == 0
+    group = next(g for g in report["groups"] if g["measurement_source"] is None)
+    assert group["started_runs"] == group["incomplete_runs"] == 1
+    assert report["runs"][1]["success"] is False
+    assert "replayed_measurements" not in report["runs"][1]
+
+
+def test_interrupted_result_write_preserves_published_json(tmp_path, monkeypatch):
+    from grounded_vla import pick_place_cli
+
+    path = tmp_path / "result.json"
+    started = {"reason": "incomplete", "task_success": False}
+    pick_place_cli._write_result(path, started)
+
+    def fail_during_write(result, stream, **kwargs):
+        stream.write('{"reason":')
+        stream.flush()
+        assert json.loads(path.read_text()) == started
+        raise OSError("interrupted write")
+
+    monkeypatch.setattr(json, "dump", fail_during_write)
+    with pytest.raises(OSError, match="interrupted write"):
+        pick_place_cli._write_result(path, {"reason": "no_plan", "task_success": True})
+    assert json.loads(path.read_text()) == started
+    assert list(tmp_path.iterdir()) == [path]
+
+
 @pytest.mark.parametrize("fail_read", [False, True])
 def test_run_cli_saves_replayable_measurements_and_digest(config, tmp_path, monkeypatch, fail_read):
     from grounded_vla import pick_place_cli
@@ -835,5 +917,7 @@ def test_run_cli_saves_replayable_measurements_and_digest(config, tmp_path, monk
     assert result["scene_measurements"]["sha256"] == hashlib.sha256(measurements).hexdigest()
     assert result["scene_measurements"]["samples"] == (3 if fail_read else 9)
     audited = aggregate([out / "result.json"], verify_measurements=True)
+    assert audited["incomplete_runs"] == 0
+    assert audited["error_runs"] == int(fail_read)
     assert audited["verification_error_runs"] == 0
     assert audited["successful_runs"] == (0 if fail_read else 1)

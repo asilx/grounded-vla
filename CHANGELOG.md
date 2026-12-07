@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — interrupted pick/place runs
+
+- Publish an incomplete rollout result before Isaac starts and replace it
+  atomically on completion or a handled error.
+- Include unfinished attempts in the overall and per-group `incomplete_runs`
+  counts and in the success-rate denominator. Raw replay skips their partial logs.
+
 ## Unreleased — pick/place measurement audit
 
 - Reject boolean contact flags and numeric strings in raw physical measurements.

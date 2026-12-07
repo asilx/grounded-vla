@@ -205,9 +205,12 @@ The run writes:
 Recordings are explicitly policy rollouts mixed with inspection holds, not
 expert demonstrations. Critic labels are not fabricated.
 
-Both simulator startup failures and execution failures write a failed
-`result.json` once the run output directory has been created. Provide every
-started run to the aggregator, including retries and failures:
+After validating the configuration, the runner writes `result.json` before
+launching Isaac. It records the seed, scenario and configuration with
+`reason: "incomplete"` and `task_success: false`. On completion or a handled
+error, the runner atomically replaces this file with the final result. If the
+process is killed first, the start record remains in the run directory.
+Provide every started run to the aggregator, including retries and failures:
 
 ~~~bash
 python -m grounded_vla.benchmarks.isaac_pick_place \
@@ -230,13 +233,19 @@ changed bytes; they do not authenticate the sensor or attest to real physics.
 
 Verified success requires the reported run to have succeeded without a runtime
 error, independent raw-measurement success, and an actually applied disturbance
-for `target-shift`. Missing or corrupt recordings remain failed attempts in the
-denominator with a `verification_error`. Replaying valid measurements does not
+for `target-shift`. A final result with a missing or corrupt recording counts
+as a failed attempt with a `verification_error`. Replaying valid measurements does not
 turn a failed runtime into a successful run. Without the flag, `score_mode` is
 `reported` and the aggregator trusts stored outcomes. Revised raw scoring is
 explicitly identified as `grounded-vla-pick-place-measurements-v2`.
 
 The report includes overall counts and groups by scenario and measurement source.
+Both scoring modes include unfinished attempts in `started_runs` and
+`incomplete_runs`, with zero success credit and an unknown source. Verification
+skips their measurement logs because the writer may still be active. A running
+attempt also has this status until it publishes its final result. For final
+rates, aggregate after the rollouts have stopped.
+
 In verified mode only a recording that passes replay and its integrity checks
 supplies a source label. Failed audits count in the unknown-source group
 (`measurement_source: null`) and in the overall denominator. The aggregator cannot

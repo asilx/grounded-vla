@@ -10,6 +10,18 @@ from dataclasses import asdict
 from pathlib import Path
 
 
+def _write_result(path, summary):
+    """Publish a complete JSON file for readers polling this rollout directory."""
+    temporary = path.with_name(f".{path.name}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(summary, stream, indent=2, allow_nan=False)
+            stream.write("\n")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _attach_scene(sim_config, task_config, *, action_guard=None):
     from grounded_vla.backends.isaacsim import IsaacSimEnvironment
     from grounded_vla.perception.isaac_scene import IsaacSceneReader
@@ -134,9 +146,11 @@ def main():
         "simulation_config": asdict(sim_config),
         "task_config": asdict(task_config),
         "task_success": False,
-        "reason": "error",
+        "reason": "incomplete",
         "perturbation_applied": False,
     }
+    result_path = out / "result.json"
+    _write_result(result_path, summary)
     app = environment = client = recorder = critic_recorder = executor = None
     grounder = planner = evaluator = None
     try:
@@ -283,9 +297,7 @@ def main():
             raise
         finally:
             try:
-                (out / "result.json").write_text(
-                    json.dumps(summary, indent=2, allow_nan=False) + "\n"
-                )
+                _write_result(result_path, summary)
             finally:
                 try:
                     if client is not None:

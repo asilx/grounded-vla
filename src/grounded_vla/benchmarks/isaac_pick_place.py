@@ -152,6 +152,7 @@ def _counts(runs):
         "successful_runs": successes,
         "success_rate": successes / len(runs),
         "error_runs": sum(run["reason"] == "error" for run in runs),
+        "incomplete_runs": sum(run["reason"] == "incomplete" for run in runs),
         "verification_error_runs": sum("verification_error" in run for run in runs),
     }
 
@@ -173,17 +174,11 @@ def aggregate(paths, *, verify_measurements=False):
             raise ValueError(f"Unknown pick/place scenario: {scenario!r}")
         eligible = scenario != "target-shift" or run.get("perturbation_applied") is True
         physical = run.get("physical_measurements", {})
-        source = None
-        if not verify_measurements:
-            source = physical.get("measurement_source") if isinstance(physical, dict) else None
-            source = source or run.get("measurement_source")
-            if source is not None and not isinstance(source, str):
-                raise ValueError("Measurement provenance must be a string")
         record = {
             "path": str(path),
             "seed": run.get("seed"),
             "scenario": scenario,
-            "measurement_source": source,
+            "measurement_source": None,
             "reported_success": run.get("task_success") is True,
             "success": run.get("task_success") is True
             and run.get("reason") != "error"
@@ -191,7 +186,10 @@ def aggregate(paths, *, verify_measurements=False):
             "replans": run.get("replans", 0),
             "reason": run.get("reason"),
         }
-        if verify_measurements:
+        if record["reason"] == "incomplete":
+            # The writer can still be publishing the recording for this attempt.
+            record["success"] = False
+        elif verify_measurements:
             try:
                 measurements = replay_measurements(
                     result_path.with_name("scene-measurements.jsonl"),
@@ -219,6 +217,12 @@ def aggregate(paths, *, verify_measurements=False):
                     measurement_source=measurements["measurement_source"],
                     replayed_measurements=measurements,
                 )
+        else:
+            source = physical.get("measurement_source") if isinstance(physical, dict) else None
+            source = source or run.get("measurement_source")
+            if source is not None and not isinstance(source, str):
+                raise ValueError("Measurement provenance must be a string")
+            record["measurement_source"] = source
         scored.append(record)
         key = (scenario, record["measurement_source"])
         groups.setdefault(key, []).append(record)
