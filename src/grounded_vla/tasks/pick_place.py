@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import numpy as np
-
 from grounded_vla.belief import Atom, Truth
 from grounded_vla.contracts import Contract, Requirement
 from grounded_vla.execution import BeliefAwareExecutor, ExecutionPlan, PositionDependency
 from grounded_vla.grounding.pick_place import PickPlaceGrounder, SceneViewProvider
+from grounded_vla.numeric import state_vector
 
 
 class PickPlacePlanner:
@@ -97,7 +96,7 @@ class ObservationHoldPolicy:
         if self.planner.current is not None and self.planner.current.skill == "inspect":
             self.validate_graph(snapshot, observation.timestamp)
             # One-step feedback: never repeat an old measured hold across a prefix.
-            return np.asarray(observation.state, np.float32)[None].copy()
+            return state_vector(observation.state, self.meta["state_dim"])[None].copy()
         return self.policy.infer(observation, snapshot, prompt)
 
 

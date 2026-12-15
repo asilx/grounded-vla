@@ -236,10 +236,20 @@ def test_camera_rgb_copy_and_joint_order(env):
     np.testing.assert_array_equal(env.robot.commands[0].joint_indices, [2, 1])
 
 
-@pytest.mark.parametrize("action", [[0.0], [0.0, float("nan")], [1.1, 0], [0.2, 0]])
+@pytest.mark.parametrize(
+    "action", [[0.0], [0.0, float("nan")], [1.1, 0], [0.2, 0], [False, 0.02], ["0", "0"]]
+)
 def test_invalid_action_pauses_without_submission(env, action):
     with pytest.raises(ValueError):
         env.step(action)
+    assert env.world.paused and not env.robot.commands
+
+
+def test_invalid_measured_joint_cannot_become_a_hold(env):
+    env.robot.q = [0.7, False, 0.05]
+    env.pause()
+    with pytest.raises(SimulationBackendError, match="articulation state"):
+        env.resume()
     assert env.world.paused and not env.robot.commands
 
 
@@ -304,6 +314,15 @@ def test_canonical_wire_payload_has_camera_state_graph_and_prompt(env):
     assert not client.actions.any()
 
 
+@pytest.mark.parametrize("state", [[False, 0.02], [0.1], [float("nan"), 0]])
+def test_canonical_state_is_validated_before_policy_call(env, state):
+    client = Client(config())
+    obs = replace(env.observe(), state=state)
+    with pytest.raises(ValueError, match="state"):
+        CanonicalSimPolicy(client, config()).infer(obs, snapshot(obs), "pick")
+    assert not client.calls
+
+
 @pytest.mark.parametrize(
     "actions",
     [
@@ -311,14 +330,19 @@ def test_canonical_wire_payload_has_camera_state_graph_and_prompt(env):
         np.zeros((5, 2)),
         np.zeros((2, 3)),
         np.full((1, 2), np.nan),
+        np.array([[0.01 + 5j, 0.02]]),
+        np.full((1, 2), 1e100),
+        [[False, 0.05]],
+        [["0.01", "-0.03"]],
+        [[0.01, 0.02], [0.03]],
     ],
 )
 def test_malformed_policy_actions_are_rejected(env, actions):
     client = Client(config())
     client.actions = actions
-    obs = env.observe()
     with pytest.raises(PolicyBackendError):
-        CanonicalSimPolicy(client, config()).infer(obs, snapshot(obs), "pick")
+        run_rollout(env, CanonicalSimPolicy(client, config()), snapshot, "pick", max_steps=1)
+    assert env.world.paused and not env.robot.commands
 
 
 @pytest.mark.parametrize("offset", [0.1, -0.6, float("nan")])

@@ -285,6 +285,22 @@ def test_composed_task_completes_only_after_observed_stable_release(config, tmp_
     assert load_verified(path)[-1]["kind"] == "execution_stopped"
 
 
+def test_inspection_rejects_non_numeric_hold_before_submitting_it(config, monkeypatch):
+    s = components(config, trajectory())
+    observe = s.env.observe
+
+    def observe_with_invalid_joint():
+        observation = observe()
+        if s.env.index == 5:  # First inspection after the observed release.
+            observation.state = [False] + [0.0] * 8
+        return observation
+
+    monkeypatch.setattr(s.env, "observe", observe_with_invalid_joint)
+    with pytest.raises(ValueError, match="state"):
+        s.executor.run(s.env, s.policy, max_steps=8, execute_steps=3)
+    assert s.env.paused and len(s.env.commands) == 5
+
+
 def test_target_shift_cancels_suffix_before_next_command(config):
     rows = [sample(0), sample(0.1, cargo=(0.5, 0, 0.02)), sample(0.2, cargo=(0.5, 0, 0.02))]
     s = components(config, rows)

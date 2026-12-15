@@ -11,6 +11,7 @@ from grounded_vla.training.data import (
     EpisodeDataset,
     batch_indices,
     collate,
+    load_episode,
     load_prepared,
     prepare_dataset,
 )
@@ -46,6 +47,8 @@ def test_stats_are_train_only_and_chunks_do_not_cross_episodes(episodes, tokeniz
     [
         "future_graph",
         "nan_action",
+        "boolean_actions",
+        "complex_state",
         "bad_relation",
         "no_camera",
         "bad_period",
@@ -63,6 +66,10 @@ def test_causal_data_rejections(episodes, corruption):
         data["graph_timestamps"][0] = 1
     elif corruption == "nan_action":
         data["actions"][0, 0] = np.nan
+    elif corruption == "boolean_actions":
+        data["actions"] = data["actions"] > 0
+    elif corruption == "complex_state":
+        data["state"] = data["state"] + 1j
     elif corruption == "bad_relation":
         data["graph_edges"][0, 0, 0] = 8
     elif corruption == "negative_relation":
@@ -137,8 +144,93 @@ def test_recorder_snapshots_arrays_and_pads_graphs(tmp_path):
     out = tmp_path / "record.npz"
     recorder.save(out)
     with np.load(out) as data:
+        assert data["graph_schema_id"].item() == graph["schema_id"]
         assert not data["state"][0].any()
         assert data["graph_features"][0, 0, 0] == 1
         assert not data["graph_valid"][1].any()
     with pytest.raises(FileExistsError):
         recorder.save(out)
+
+
+@pytest.mark.parametrize("field", ["features", "edges", "width"])
+def test_recorder_rejects_graph_broadcasting_before_appending(field):
+    recorder = EpisodeRecorder("scene-v1")
+    graph = {
+        "schema_id": "scene-v1",
+        "features": np.ones((2, 3), np.float32),
+        "edges": np.eye(2, dtype=np.int64),
+        "valid": np.ones(2, bool),
+    }
+    kwargs = dict(state=[0.0], action=[0.0], images={}, prompt="pick", graph=graph)
+    recorder.append(**kwargs, timestamp=0, graph_timestamp=0)
+    if field == "features":
+        graph["features"] = graph["features"][:1]
+    elif field == "edges":
+        graph["edges"] = graph["edges"][:1, :1]
+    else:
+        graph["features"] = graph["features"][:, :1]
+    with pytest.raises(ValueError, match="Graph"):
+        recorder.append(**kwargs, timestamp=1, graph_timestamp=1)
+    assert len(recorder.frames) == 1
+
+
+def test_recorder_rejects_boolean_action_before_float_conversion():
+    recorder = EpisodeRecorder("scene-v1")
+    graph = {
+        "schema_id": "scene-v1",
+        "features": np.ones((1, 3)),
+        "edges": np.eye(1, dtype=np.int64),
+        "valid": np.ones(1, bool),
+    }
+    with pytest.raises(ValueError, match="action"):
+        recorder.append(
+            state=[0.0],
+            action=[False, 0.02],
+            images={},
+            prompt="pick",
+            graph=graph,
+            timestamp=0,
+            graph_timestamp=0,
+        )
+    assert not recorder.frames
+
+
+@pytest.mark.parametrize("key", ["graph_schema_id", "critic_context/graph_schema_id"])
+def test_prepare_rejects_same_width_graph_from_another_schema(episodes, key):
+    manifest, _ = episodes
+    meta = json.loads(manifest.read_text())
+    path = manifest.parent / meta["episodes"][0]["path"]
+    with np.load(path, allow_pickle=False) as archive:
+        data = dict(archive)
+    data[key] = np.asarray("swapped-axes")
+    np.savez_compressed(path, **data)
+    with pytest.raises(ValueError, match="graph schema"):
+        prepare_dataset(manifest, manifest.parent / "mismatch.json")
+
+
+def test_velocity_extension_checks_recorded_source_schema(tmp_path):
+    from grounded_vla.training.graph import FEATURES, RELATIONS, SCHEMA_ID
+    from grounded_vla.training.velocity_graph import velocity_schema
+
+    graph = encode_belief_graph(BeliefStore(), [{"id": "arm", "position": [0, 0, 0]}], [], now=0)
+    recorder = EpisodeRecorder(SCHEMA_ID)
+    recorder.append(
+        state=np.zeros(9),
+        action=np.zeros(9),
+        prompt="pick",
+        graph=graph,
+        images={"base_0_rgb": np.zeros((224, 224, 3), np.uint8)},
+        timestamp=0,
+        graph_timestamp=0,
+    )
+    path = tmp_path / "source.npz"
+    recorder.save(path)
+    source = {"id": SCHEMA_ID, "features": list(FEATURES), "relations": list(RELATIONS)}
+    meta = {
+        "state_dim": 9,
+        "action_dim": 9,
+        "control_period_seconds": 0.05,
+        "graph_schema": velocity_schema(source, [f"joint_{i}" for i in range(9)]),
+        "proprio_velocity_graph": {"source_schema_id": SCHEMA_ID, "robot_node_index": 0},
+    }
+    assert load_episode(path, meta)["graph_features"].shape == (1, 1, len(FEATURES) + 9)

@@ -7,7 +7,7 @@ The returned actions are proposals: a robot-specific validator must check them.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from grounded_vla.contracts import Contract, compile_instruction
 from grounded_vla.policy import ActionChunk
@@ -15,6 +15,20 @@ from grounded_vla.policy import ActionChunk
 
 class PolicyBackendError(RuntimeError):
     pass
+
+
+def validated_action_chunk(response, *, action_dim, max_horizon):
+    from grounded_vla.numeric import finite_float32_array
+
+    if not isinstance(response, Mapping) or "actions" not in response:
+        raise PolicyBackendError("Policy response must include actions")
+    try:
+        actions = finite_float32_array(response["actions"], "Policy actions")
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PolicyBackendError("Invalid policy action values") from exc
+    if actions.ndim != 2 or actions.shape[1] != action_dim or not 1 <= len(actions) <= max_horizon:
+        raise PolicyBackendError("Invalid policy action shape, dimension, or horizon")
+    return actions
 
 
 class OpenPiTransport:
@@ -115,6 +129,8 @@ class OpenPiPolicy:
     def sample(self, contract: Contract, observation: dict, count: int = 1) -> list[ActionChunk]:
         import numpy as np
 
+        from grounded_vla.numeric import state_vector
+
         if not 1 <= count <= 8:
             raise ValueError("Candidate count must be between 1 and 8")
         payload = dict(observation["model_inputs"])
@@ -127,33 +143,25 @@ class OpenPiPolicy:
             payload["graph"] = graph
         if self.embodiment == "libero":
             images = ["observation/image", "observation/wrist_image"]
-            states = {"observation/state": (8,)}
+            states = {"observation/state": 8}
         else:
             images = ["observation/exterior_image_1_left", "observation/wrist_image_left"]
-            states = {"observation/joint_position": (7,), "observation/gripper_position": (1,)}
+            states = {"observation/joint_position": 7, "observation/gripper_position": 1}
         for key in images:
             value = np.asarray(payload[key])
             if value.shape != (224, 224, 3) or value.dtype != np.uint8:
                 raise ValueError(f"{key} must be uint8 HWC RGB, shape (224, 224, 3)")
             payload[key] = value
-        for key, shape in states.items():
-            value = np.asarray(payload[key], dtype=np.float32)
-            if value.shape != shape or not np.isfinite(value).all():
-                raise ValueError(f"{key} must be finite with shape {shape}")
-            payload[key] = value
+        for key, dimension in states.items():
+            payload[key] = state_vector(payload[key], dimension, key)
         if self.serialized_input_guard:
             self.serialized_input_guard(payload)
         chunks = []
         for index in range(count):
             response = self.client.infer(payload)
-            values = np.asarray(response["actions"], dtype=np.float32)
-            if (
-                values.ndim != 2
-                or values.shape[1] != self.action_dim
-                or not (1 <= values.shape[0] <= self.max_horizon)
-                or not np.isfinite(values).all()
-            ):
-                raise PolicyBackendError("Invalid action shape, dimension, horizon, or values")
+            values = validated_action_chunk(
+                response, action_dim=self.action_dim, max_horizon=self.max_horizon
+            )
             chunks.append(
                 ActionChunk(
                     f"openpi-{index}",

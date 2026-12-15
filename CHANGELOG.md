@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — policy commands and recorded graphs
+
+- Validate real, finite state and action values before sending policy requests,
+  applying joint targets or recording demonstrations. Reject boolean flags,
+  quoted numbers and complex values before conversion to float32.
+- Check graph dimensions before padding each episode so NumPy cannot silently
+  replicate a single node or edge across the graph.
+- Save the source graph schema ID in new episodes and check it during policy
+  and conditioned critic training. Older recordings without an ID still load.
+
 ## Unreleased — interrupted pick/place runs
 
 - Publish an incomplete rollout result before Isaac starts and replace it

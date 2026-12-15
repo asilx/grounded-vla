@@ -9,23 +9,11 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
-from decimal import Decimal
-from numbers import Real
 from pathlib import Path
 
 import numpy as np
 
-
-def _finite_number(value, name):
-    if isinstance(value, np.ndarray) and value.ndim == 0:
-        value = value[()]
-    if (
-        isinstance(value, (bool, np.bool_))
-        or not isinstance(value, (Real, Decimal))
-        or not math.isfinite(value)
-    ):
-        raise ValueError(f"{name} requires finite numeric values")
-    return float(value)
+from grounded_vla.numeric import finite_number
 
 
 def vector(value, size, name):
@@ -33,7 +21,7 @@ def vector(value, size, name):
     result = np.asarray(value, dtype=object)
     if result.shape != (size,):
         raise ValueError(f"{name} must have {size} finite components")
-    return tuple(_finite_number(component, name) for component in result)
+    return tuple(finite_number(component, name) for component in result)
 
 
 def rotation(quaternion):
@@ -61,7 +49,7 @@ class SceneSample:
 
     def __post_init__(self):
         for name in ("timestamp", "support_force"):
-            value = _finite_number(getattr(self, name), name)
+            value = finite_number(getattr(self, name), name)
             if value < 0:
                 raise ValueError(f"{name} must be nonnegative")
             object.__setattr__(self, name, value)
@@ -280,7 +268,7 @@ class IsaacSceneReader:
         return cls(config, world, cargo, gripper, goal, list(joint_names))
 
     def read(self, observation):
-        stamp = _finite_number(self.world.current_time, "timestamp")
+        stamp = finite_number(self.world.current_time, "timestamp")
         if not math.isclose(stamp, observation.timestamp, abs_tol=1e-8, rel_tol=0):
             raise ValueError("Scene and camera/joint observation must share the physics tick")
         positions, _ = self.cargo.get_world_poses()

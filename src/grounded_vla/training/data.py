@@ -11,8 +11,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from grounded_vla.numeric import state_vector
 from grounded_vla.observation import CAMERAS
 from grounded_vla.training.graph import GraphBatch
+from grounded_vla.training.recording import validate_recorded_graph_schema
 from grounded_vla.training.runtime import sha256
 
 
@@ -130,6 +132,8 @@ def load_episode(path, meta):
     n = len(states)
     if n == 0 or states.shape != (n, meta["state_dim"]) or actions.shape != (n, meta["action_dim"]):
         raise ValueError("Invalid episode state/action dimensions")
+    if states.dtype.kind not in "iuf" or actions.dtype.kind not in "iuf":
+        raise ValueError("Episode states and actions must contain real numeric values")
     if not np.isfinite(states).all() or not np.isfinite(actions).all():
         raise ValueError("Non-finite episode state/actions")
     times, graph_times = raw["timestamps"], raw["graph_timestamps"]
@@ -158,8 +162,12 @@ def load_episode(path, meta):
         or not all(str(x).strip() for x in prompts)
     ):
         raise ValueError("prompt must contain one nonempty Unicode string per frame")
-    if meta.get("proprio_velocity_graph"):
+    extension = meta.get("proprio_velocity_graph")
+    source_id = extension["source_schema_id"] if extension else meta["graph_schema"]["id"]
+    validate_recorded_graph_schema(raw, source_id)
+    if extension:
         from grounded_vla.training.velocity_graph import extend_recorded_graph
+
         raw["graph_features"] = extend_recorded_graph(raw["graph_features"], states, meta)
     f, e, v = raw["graph_features"], raw["graph_edges"], raw["graph_valid"]
     if f.ndim != 3 or f.shape[0] != n or f.shape[2] != len(meta["graph_schema"]["features"]):
@@ -280,9 +288,7 @@ def normalize(x, stats):
 
 
 def observation_arrays(state, images, image_masks, prompt, meta, tokenizer):
-    state = np.asarray(state, np.float32)
-    if state.shape != (meta["state_dim"],) or not np.isfinite(state).all():
-        raise ValueError("Invalid state vector")
+    state = state_vector(state, meta["state_dim"])
     padded = np.zeros(32, np.float32)
     padded[: len(state)] = normalize(state, meta["normalization"]["state"])
     tokens, mask = tokenizer(prompt)

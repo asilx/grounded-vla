@@ -11,7 +11,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from grounded_vla.backends.openpi import PolicyBackendError
+from grounded_vla.backends.openpi import validated_action_chunk
+from grounded_vla.numeric import state_vector
 
 
 @dataclass(frozen=True)
@@ -92,21 +93,15 @@ class CanonicalSimPolicy:
             raise ValueError("Provide a nonempty task instruction")
         graph = self.validate_graph(snapshot, observation.timestamp)
         payload = {
-            "state": observation.state.copy(),
+            "state": state_vector(observation.state, self.meta["state_dim"]).copy(),
             "images": {k: v.copy() for k, v in observation.images.items()},
             "prompt": prompt,
             "graph": graph,
         }
         response = self.client.infer(payload)
-        actions = np.asarray(response["actions"], dtype=np.float32)
-        if (
-            actions.ndim != 2
-            or actions.shape[1] != self.meta["action_dim"]
-            or not 1 <= len(actions) <= self.max_horizon
-            or not np.isfinite(actions).all()
-        ):
-            raise PolicyBackendError("Invalid canonical policy action chunk")
-        return actions.copy()
+        return validated_action_chunk(
+            response, action_dim=self.meta["action_dim"], max_horizon=self.max_horizon
+        ).copy()
 
 
 @dataclass

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from grounded_vla.numeric import finite_float32_array, state_vector
 from grounded_vla.observation import CAMERAS
 
 
@@ -244,10 +245,13 @@ class IsaacSimEnvironment:
             raise
 
     def _positions(self):
-        state = np.asarray(self.robot.get_joint_positions(), dtype=np.float32)[self.indices]
-        if state.shape != (len(self.indices),) or not np.isfinite(state).all():
-            raise SimulationBackendError("Invalid measured articulation state")
-        return state.copy()
+        positions = self.robot.get_joint_positions()
+        try:
+            if not isinstance(positions, np.ndarray):
+                positions = np.asarray(positions, dtype=object)
+            return state_vector(positions[self.indices], len(self.indices))
+        except (IndexError, TypeError, ValueError, OverflowError) as exc:
+            raise SimulationBackendError("Invalid measured articulation state") from exc
 
     def observe(self):
         now = float(self.world.current_time)
@@ -294,8 +298,8 @@ class IsaacSimEnvironment:
         if self._paused:
             raise SimulationBackendError("Episode is paused; reset before executing another action")
         try:
-            target = np.asarray(action, dtype=np.float32)
-            if target.shape != (len(self.indices),) or not np.isfinite(target).all():
+            target = finite_float32_array(action, "Action")
+            if target.shape != (len(self.indices),):
                 raise ValueError("Action must be a finite absolute position per configured joint")
             if np.any(target < self.config.lower_limits) or np.any(
                 target > self.config.upper_limits

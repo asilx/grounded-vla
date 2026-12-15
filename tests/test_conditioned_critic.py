@@ -279,3 +279,14 @@ def test_training_rejects_future_graph_context(tmp_path):
     np.savez(path, **arrays)
     with pytest.raises(ValueError, match="causal"):
         load_critic_datasets(manifest, 3)
+
+
+def test_critic_rejects_disagreement_between_episode_and_context_schemas(tmp_path):
+    manifest = make_dataset(tmp_path)
+    path = tmp_path / "train.npz"
+    with np.load(path, allow_pickle=False) as archive:
+        arrays = dict(archive)
+    arrays["graph_schema_id"] = np.asarray("different-features")
+    np.savez(path, **arrays)
+    with pytest.raises(ValueError, match="graph schema"):
+        load_critic_datasets(manifest, 3)

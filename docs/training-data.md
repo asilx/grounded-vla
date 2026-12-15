@@ -8,8 +8,8 @@ NPZ loading uses `allow_pickle=False`. `T` is episode length, `S` physical state
 
 | Key | Shape / type | Meaning |
 | --- | --- | --- |
-| `state` | `[T,S]`, finite numeric | State measured before the corresponding expert action |
-| `actions` | `[T,A]`, finite numeric | One expert controller target per frame, not a prebuilt action chunk |
+| `state` | `[T,S]`, finite real numbers | State measured before the corresponding expert action |
+| `actions` | `[T,A]`, finite real numbers | One expert controller target per frame |
 | `timestamps` | `[T]`, increasing seconds | Observation clock; fixed control period within 5% tolerance |
 | `graph_timestamps` | `[T]`, finite nonnegative seconds | Snapshot availability time; at most the observation timestamp |
 | `prompt` | `[T]`, Unicode strings | Grounded instruction available at that frame |
@@ -17,9 +17,20 @@ NPZ loading uses `allow_pickle=False`. `T` is episode length, `S` physical state
 | `images/left_wrist_0_rgb` | same, optional | RGB wrist camera |
 | `images/right_wrist_0_rgb` | same, optional | Optional third RGB camera |
 | `image_masks/<camera>` | `[T]`, boolean, optional | Availability; defaults true only for a present camera array |
+| `graph_schema_id` | Scalar Unicode string | ID of the graph schema used at recording time |
 | `graph_features` | `[T,N,F]`, finite float | Ordered node attributes; zero-pad unused nodes |
 | `graph_edges` | `[T,N,N]`, int64 | Directed relation indices; zero for padding/no relation |
 | `graph_valid` | `[T,N]`, boolean | True only for present nodes |
+
+The recorder checks that features, edges and validity refer to the same number
+of nodes in each frame. Node counts can vary across frames. Feature width stays
+fixed throughout the episode.
+
+Preparation checks the recorded schema ID against the manifest, including
+`critic_context/graph_schema_id` when present. For motor-velocity augmentation,
+the recorded ID must match `proprio_velocity_graph.source_schema_id` before the
+loader adds velocity features. Older episodes without either ID still load
+using the manifest and array checks alone.
 
 At least one camera must be available in every frame. Missing cameras become zero images with false masks. Image conversion is shared between training and inference: uint8 HWC RGB becomes float32 CHW in `[-1,1]`. Resize/crop and RGB conversion belong in your collector and must be consistent online. The native model's training augmentation is disabled to avoid changing visual geometry without updating graph grounding.
 

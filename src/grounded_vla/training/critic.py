@@ -22,6 +22,7 @@ from grounded_vla.learning.temporal_vit import (
     save_critic,
 )
 from grounded_vla.observation import CAMERAS
+from grounded_vla.training.recording import validate_recorded_graph_schema
 
 
 class CriticDataset(Dataset):
@@ -96,8 +97,9 @@ def collate_critic_batch(samples):
 def _context_windows(archive, spec, times, window_size):
     if str(archive["critic_context/schema_id"]) != CONTEXT_SCHEMA_ID:
         raise ValueError("Unknown recorded critic context schema")
-    if str(archive["critic_context/graph_schema_id"]) != spec["graph_schema_id"]:
-        raise ValueError("Recorded critic graph schema differs from manifest")
+    if "critic_context/graph_schema_id" not in archive:
+        raise ValueError("Missing recorded critic graph schema")
+    validate_recorded_graph_schema(archive, spec["graph_schema_id"])
     n = len(times)
     arrays = {
         "contract": archive["critic_context/contract"],

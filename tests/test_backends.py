@@ -132,6 +132,24 @@ def test_openpi_rejects_wrong_shapes_instead_of_slicing(shape):
         policy.sample(Contract("pick", "cup_a", "the blue cup"), libero_inputs())
 
 
+@pytest.mark.parametrize("bad_value", [True, "0.2", None])
+def test_openpi_rejects_non_numeric_elements_in_mixed_actions(bad_value):
+    actions = [[0.1, 0, 0, 0, 0, 0, bad_value]]
+    policy = OpenPiPolicy(PolicyDouble(actions), embodiment="libero", action_dim=7)
+    with pytest.raises(PolicyBackendError):
+        policy.sample(Contract("pick", "cup_a", "the blue cup"), libero_inputs())
+
+
+def test_openpi_rejects_boolean_in_state_before_request():
+    client = PolicyDouble([[0.0] * 7])
+    policy = OpenPiPolicy(client, embodiment="libero", action_dim=7)
+    observation = libero_inputs()
+    observation["model_inputs"]["observation/state"] = [True] + [0.0] * 7
+    with pytest.raises(ValueError, match="observation/state"):
+        policy.sample(Contract("pick", "cup_a", "the blue cup"), observation)
+    assert not client.calls
+
+
 def test_serialized_token_guard_fails_before_request():
     np = pytest.importorskip("numpy")
     client = PolicyDouble(np.zeros((50, 7)))

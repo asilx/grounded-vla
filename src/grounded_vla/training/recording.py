@@ -4,11 +4,21 @@ from pathlib import Path
 
 import numpy as np
 
+from grounded_vla.numeric import finite_float32_array
 from grounded_vla.observation import CAMERAS
+
+
+def validate_recorded_graph_schema(archive, expected_id):
+    """Older episodes may only have a critic schema ID, or no recorded ID."""
+    for key in ("graph_schema_id", "critic_context/graph_schema_id"):
+        if key in archive and not np.array_equal(archive[key], expected_id):
+            raise ValueError(f"Recorded graph schema in {key} differs from manifest")
 
 
 class EpisodeRecorder:
     def __init__(self, schema_id):
+        if not isinstance(schema_id, str) or not schema_id.strip():
+            raise ValueError("A graph schema ID is required")
         self.schema_id = schema_id
         self.frames = []
 
@@ -31,7 +41,10 @@ class EpisodeRecorder:
             timestamp=timestamp,
             graph_timestamp=graph_timestamp,
             critic_context=critic_context,
-            extra={"actions": np.asarray(action, np.float32).copy(), "prompt": str(prompt)},
+            extra={
+                "actions": finite_float32_array(action, "Recorded action").copy(),
+                "prompt": str(prompt),
+            },
         )
 
     def _append_observation(
@@ -42,7 +55,7 @@ class EpisodeRecorder:
         if self.frames and timestamp <= self.frames[-1]["timestamps"]:
             raise ValueError("Timestamps must increase")
         frame = {
-            "state": np.asarray(state, np.float32).copy(),
+            "state": finite_float32_array(state, "Recorded state").copy(),
             **extra,
             "timestamps": float(timestamp),
             "graph_timestamps": float(graph_timestamp),
@@ -50,8 +63,16 @@ class EpisodeRecorder:
             "graph_edges": np.asarray(graph["edges"]).copy(),
             "graph_valid": np.asarray(graph["valid"]).copy(),
         }
-        if frame["graph_edges"].dtype != np.int64 or frame["graph_valid"].dtype != np.bool_:
+        features, edges, valid = frame["graph_features"], frame["graph_edges"], frame["graph_valid"]
+        if edges.dtype != np.int64 or valid.dtype != np.bool_:
             raise ValueError("Graph edges must be int64 and validity boolean")
+        if features.ndim != 2 or features.shape[1] == 0:
+            raise ValueError("Graph features must have shape [N, F] with a positive width")
+        nodes, width = features.shape
+        if edges.shape != (nodes, nodes) or valid.shape != (nodes,):
+            raise ValueError("Graph features, edges and validity must describe the same nodes")
+        if self.frames and width != self.frames[0]["graph_features"].shape[1]:
+            raise ValueError("Graph feature width changed within an episode")
         if self.frames and ("critic_context" in self.frames[0]) != (critic_context is not None):
             raise ValueError("An episode must record critic context on every frame or none")
         if critic_context is not None:
@@ -93,6 +114,7 @@ class EpisodeRecorder:
             for key in ("state", "actions", "prompt", "timestamps", "graph_timestamps")
             if key in self.frames[0]
         }
+        data["graph_schema_id"] = np.asarray(self.schema_id)
         data["graph_features"] = np.zeros((len(self.frames), n, width), np.float32)
         data["graph_edges"] = np.zeros((len(self.frames), n, n), np.int64)
         data["graph_valid"] = np.zeros((len(self.frames), n), bool)
