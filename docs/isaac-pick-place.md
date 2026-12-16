@@ -146,6 +146,40 @@ Start your compatible canonical policy server separately:
 grounded-vla-serve /absolute/path/to/checkpoint --host 127.0.0.1 --port 8000
 ~~~
 
+### Check the first policy proposal
+
+Run this diagnostic in the Isaac environment with the intended policy server
+and the same `--execute-steps` setting you plan to use for the rollout.
+
+~~~bash
+grounded-vla-pick-place \
+  configs/isaac-pick-place.example.json configs/pick-place.example.json \
+  --uri ws://localhost:8000 --check-policy --execute-steps 3 \
+  --out runs/pick-place-policy-check
+~~~
+
+The check reads the initial observation once, verifies scene readiness and
+pauses physics. It builds the pick contract, prompt and graph from that sample.
+After checking the server metadata, graph and execution horizon, it sends one
+inference request containing camera images, joint positions, prompt and graph.
+Use a trusted server. A request can advance the server's random state. Restart
+a seeded server before collecting matched runs.
+
+The response must be a finite, correctly shaped action chunk. The check tests
+the measured resume hold and the first proposed target using the rollout's
+joint limits, maximum step and optional `--action-guard module:function`.
+The guard must only validate its inputs. Neither target is submitted to Isaac.
+Later targets require fresh measured states and are checked during execution.
+
+Inspect `policy-check.json` for `ready`, the last stage reached, the selected
+contract, graph digest and first target by joint. Failures exit with a nonzero
+status and preserve the error and diagnostics collected so far. The report
+does not count as a rollout. A passing result says nothing about grasp success,
+collision avoidance or the critic. This mode excludes disturbances and critic
+recording.
+
+### Run a rollout
+
 Then run inside the Isaac environment, with the package installed. PyTorch and
 NumPy are required for graph encoding; retain Isaac's compatible environment
 instead of replacing its bundled GPU libraries with the CPU test wheels.
@@ -258,7 +292,8 @@ generalization measurements. CPU fixture records retain their own source label.
 ~~~bash
 # Separate CPU development environment (not Isaac's bundled environment).
 python -m pip install -e '.[dev,learning,simulation]' safetensors sentencepiece
-python -m pytest -q tests/test_pick_place.py tests/test_belief_executor.py \
+python -m pytest -q tests/test_pick_place.py tests/test_pick_place_*check.py \
+  tests/test_belief_executor.py \
   tests/test_isaacsim.py tests/test_conditioned_critic.py
 ~~~
 

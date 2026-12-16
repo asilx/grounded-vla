@@ -51,6 +51,11 @@ Use `grounded-vla-pick-place ... --check-scene --out runs/scene-check` to inspec
 the initial camera, joint, TCP and contact measurements before starting a policy
 server. See the [scene check example](docs/isaac-pick-place.md#check-the-initial-scene).
 
+With the server running, use `--check-policy --out runs/policy-check` to send
+one grounded pick request and validate the first proposed joint target while
+physics is paused. The [policy check](docs/isaac-pick-place.md#check-the-first-policy-proposal)
+submits no robot commands and writes a separate diagnostic.
+
 Recorded task outcomes can now be independently re-scored on a CPU with
 `grounded-vla-evaluate-pick-place ... --verify-measurements --out comparison.json`.
 The evaluator checks raw contact/pose continuity, measurement digests and sample

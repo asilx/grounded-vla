@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — first pick/place policy proposal
+
+- Add `grounded-vla-pick-place --check-policy` to send one grounded observation
+  to the policy server and check the resume hold and first proposed target
+  without applying either. Save diagnostics separately in `policy-check.json`.
+- Share joint and action guard checks with execution. Rejected targets now
+  identify the affected joint and the violated limit.
+
 ## Unreleased — policy commands and recorded graphs
 
 - Validate real, finite state and action values before sending policy requests,

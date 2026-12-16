@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from contextlib import ExitStack
+from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 
@@ -37,47 +37,110 @@ def _attach_scene(sim_config, task_config, *, action_guard=None):
     return environment, attached["reader"]
 
 
-def _check_scene(sim_config, task_config, out, *, gui):
-    """Inspect the first rollout observation after normal scene warm-up."""
+def _inspect_scene(environment, reader, sim_config, task_config, report):
     from grounded_vla.perception.isaac_scene import validate_initial_sample
 
-    path = out / "scene-check.json"
+    observation = environment.observe()
+    report["observation"] = {
+        "timestamp": observation.timestamp,
+        "joint_positions": dict(
+            zip(sim_config.joint_names, observation.state.tolist(), strict=True)
+        ),
+        "camera_shapes": {name: list(image.shape) for name, image in observation.images.items()},
+    }
+    sample = reader.read(observation)
+    report["measurement"] = asdict(sample)
+    report["gripper_width_m"] = sample.width
+    validate_initial_sample(sample, task_config)
+    sim_config.validate_measured_joint_limits(observation.state)
+    return observation, sample
+
+
+def _check_policy(args, environment, task_config, observation, sample, report):
+    """Request the first grounded proposal while physics remains paused."""
+    from grounded_vla.backends.openpi import OpenPiTransport
+    from grounded_vla.execution import ChunkBinding
+    from grounded_vla.grounding.pick_place import PickPlaceGrounder
+    from grounded_vla.simulation import CanonicalSimPolicy
+    from grounded_vla.tasks.pick_place import PickPlacePlanner
+
+    view = PickPlaceGrounder(task_config).ingest(sample)
+    plan = PickPlacePlanner(task_config)(view, observation, None)
+    if plan is None or plan.contract.skill != "pick":
+        raise ValueError("Expected an initial pick contract for policy inference")
+    binding = ChunkBinding.capture("policy-check", plan, view, observation.timestamp)
+    report.update(
+        contract=plan.contract.key,
+        prompt=plan.prompt,
+        graph_schema_id=view.snapshot.graph["schema_id"],
+        graph_digest=binding.graph_digest,
+        execute_steps=args.execute_steps,
+        action_guard=args.action_guard,
+        stage="connection",
+    )
+    with closing(OpenPiTransport(args.uri, timeout=args.timeout)) as client:
+        report["stage"] = "policy_metadata"
+        policy = CanonicalSimPolicy(client, environment.config)
+        report["policy_graph_schema_id"] = policy.meta["graph_schema_id"]
+        report["policy_horizon"] = policy.max_horizon
+        if not 1 <= args.execute_steps <= policy.max_horizon:
+            raise ValueError("execute_steps must be within the policy horizon")
+        report["stage"] = "graph"
+        policy.validate_graph(view.snapshot, observation.timestamp)
+        report["stage"] = "inference"
+        actions = policy.infer(observation, view.snapshot, plan.prompt)
+        report["proposed_steps"] = len(actions)
+        report["first_target"] = dict(
+            zip(environment.config.joint_names, actions[0].tolist(), strict=True)
+        )
+        report["stage"] = "resume_hold"
+        environment.validate_hold()
+        report["stage"] = "first_target"
+        environment.validate_action(actions[0])
+        report["stage"] = "cleanup"
+
+
+def _run_check(args, sim_config, task_config, out):
+    """Inspect one observation and optionally one policy response without executing actions."""
+    from grounded_vla.isaacsim_cli import _callable
+
+    kind = "policy" if args.check_policy else "scene"
+    path = out / f"{kind}-check.json"
     report = {
-        "format": "grounded-vla-pick-place-scene-check-v1",
+        "format": f"grounded-vla-pick-place-{kind}-check-v1",
         "ready": False,
         "simulation_config": asdict(sim_config),
         "task_config": asdict(task_config),
     }
+    if args.check_policy:
+        report.update(stage="scene", submitted_actions=0)
     try:
         from isaacsim import SimulationApp
 
-        with ExitStack() as resources:
-            app = SimulationApp({"headless": not gui})
-            resources.callback(app.close)
-            environment, reader = _attach_scene(sim_config, task_config)
-            resources.callback(environment.pause)
-            observation = environment.observe()
-            report["observation"] = {
-                "timestamp": observation.timestamp,
-                "joint_positions": dict(
-                    zip(sim_config.joint_names, observation.state.tolist(), strict=True)
-                ),
-                "camera_shapes": {
-                    name: list(image.shape) for name, image in observation.images.items()
-                },
-            }
-            sample = reader.read(observation)
-            report["measurement"] = asdict(sample)
-            report["gripper_width_m"] = sample.width
-            validate_initial_sample(sample, task_config)
-            sim_config.validate_measured_joint_limits(observation.state)
+        with closing(SimulationApp({"headless": not args.gui})):
+            environment, reader = _attach_scene(
+                sim_config,
+                task_config,
+                action_guard=_callable(args.action_guard) if args.action_guard else None,
+            )
+            try:
+                observation, sample = _inspect_scene(
+                    environment, reader, sim_config, task_config, report
+                )
+            finally:
+                environment.pause()
+            if args.check_policy:
+                report["stage"] = "grounding"
+                _check_policy(args, environment, task_config, observation, sample, report)
+        if args.check_policy:
+            report["stage"] = "complete"
         report["ready"] = True
     except BaseException as exc:
         report.update(error_type=type(exc).__name__, error=str(exc))
         raise
     finally:
-        path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-    print(f"Wrote pick/place scene check to {path}")
+        _write_result(path, report)
+    print(f"Wrote pick/place {kind} check to {path}")
 
 
 def main():
@@ -105,6 +168,11 @@ def main():
         action="store_true",
         help="Check initial scene measurements without a policy",
     )
+    mode.add_argument(
+        "--check-policy",
+        action="store_true",
+        help="Check one grounded policy response and its first target without applying commands",
+    )
     parser.add_argument("--critic-device", default="cpu")
     parser.add_argument("--critic-camera", default="base_0_rgb")
     parser.add_argument("--record-critic-context", action="store_true")
@@ -115,6 +183,8 @@ def main():
         parser.error(
             "--check-scene cannot apply a disturbance, record critic context or run an action guard"
         )
+    if args.check_policy and (args.scenario != "nominal" or args.record_critic_context):
+        parser.error("--check-policy cannot apply a disturbance or record critic context")
     from grounded_vla.backends.isaacsim import IsaacSimConfig
     from grounded_vla.perception.isaac_scene import PickPlaceConfig
 
@@ -134,8 +204,8 @@ def main():
         parser.error("Invalid budgets, seed or perturbation magnitude (0, 0.2] m")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=False)
-    if args.check_scene:
-        _check_scene(sim_config, task_config, out, gui=args.gui)
+    if args.check_scene or args.check_policy:
+        _run_check(args, sim_config, task_config, out)
         return
     summary = {
         "format": "grounded-vla-pick-place-v1",

@@ -294,22 +294,37 @@ class IsaacSimEnvironment:
         self._last_camera_times = camera_times
         return SimObservation(now, state, images)
 
+    def validate_action(self, action):
+        """Check a proposed target against current measurements without submitting it."""
+        target = finite_float32_array(action, "Action")
+        if target.shape != (len(self.indices),):
+            raise ValueError("Action must be a finite absolute position per configured joint")
+        config = self.config
+        outside = np.flatnonzero((target < config.lower_limits) | (target > config.upper_limits))
+        if outside.size:
+            i = outside[0]
+            raise ValueError(
+                f"Action exceeds joint limits for {config.joint_names[i]} "
+                f"({target[i]!s} outside [{config.lower_limits[i]}, {config.upper_limits[i]}])"
+            )
+        state = self._positions()
+        too_far = np.flatnonzero(np.abs(target - state) > config.max_joint_step)
+        if too_far.size:
+            i = too_far[0]
+            raise ValueError(
+                f"Action exceeds maximum step from measured joint positions for "
+                f"{config.joint_names[i]} ({state[i]!s} to {target[i]!s}, "
+                f"limit {config.max_joint_step[i]})"
+            )
+        if self.action_guard is not None:
+            self.action_guard(state.copy(), target.copy())
+        return target
+
     def step(self, action):
         if self._paused:
             raise SimulationBackendError("Episode is paused; reset before executing another action")
         try:
-            target = finite_float32_array(action, "Action")
-            if target.shape != (len(self.indices),):
-                raise ValueError("Action must be a finite absolute position per configured joint")
-            if np.any(target < self.config.lower_limits) or np.any(
-                target > self.config.upper_limits
-            ):
-                raise ValueError("Action exceeds joint limits")
-            state = self._positions()
-            if np.any(np.abs(target - state) > self.config.max_joint_step):
-                raise ValueError("Action exceeds maximum step from measured joint positions")
-            if self.action_guard is not None:
-                self.action_guard(state.copy(), target.copy())
+            target = self.validate_action(action)
             self.robot.apply_action(
                 self.action_factory(
                     joint_positions=target.copy(), joint_indices=self.indices.copy()
@@ -331,6 +346,14 @@ class IsaacSimEnvironment:
         self._paused = True
         self.world.pause()
 
+    def validate_hold(self):
+        """Check the measured resume target without applying it or starting the timeline."""
+        state = self._positions()
+        self.config.validate_measured_joint_limits(state)
+        if self.action_guard is not None:
+            self.action_guard(state.copy(), state.copy())
+        return state
+
     def resume(self):
         """Resume a checked recovery without resetting the scene or advancing physics.
 
@@ -340,10 +363,7 @@ class IsaacSimEnvironment:
         if not self._paused:
             return
         try:
-            state = self._positions()
-            self.config.validate_measured_joint_limits(state)
-            if self.action_guard is not None:
-                self.action_guard(state.copy(), state.copy())
+            state = self.validate_hold()
             self.robot.apply_action(
                 self.action_factory(joint_positions=state.copy(), joint_indices=self.indices.copy())
             )
