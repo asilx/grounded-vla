@@ -1,5 +1,6 @@
 # ruff: noqa: E402
 import json
+from unittest.mock import Mock
 
 import pytest
 
@@ -18,6 +19,49 @@ from grounded_vla.training.data import (
 from grounded_vla.training.graph import encode_belief_graph
 from grounded_vla.training.recording import EpisodeRecorder
 from grounded_vla.training.tokenizer import Pi0Tokenizer
+
+
+@pytest.mark.parametrize("disabled", [True, False])
+def test_policy_metadata_matches_inference_graph_mask(
+    tmp_path, episodes, tokenizer_file, monkeypatch, disabled
+):
+    pytest.importorskip("safetensors")
+    from grounded_vla.training import inference
+
+    _, prepared = episodes
+    meta = load_prepared(prepared)
+    base = tmp_path / "base"
+    base.write_bytes(b"test model")
+    config = inference.TrainConfig(str(prepared), str(base), str(tokenizer_file), str(tmp_path))
+    metadata = {
+        "step": 1,
+        "training_config": config.to_dict(),
+        "dataset": meta,
+        "identity": {
+            "base_checkpoint": inference.sha256(base),
+            "tokenizer": inference.sha256(tokenizer_file),
+        },
+    }
+    (tmp_path / "metadata.json").write_text(json.dumps(metadata))
+    monkeypatch.setattr(inference, "verify_runtime", lambda: None)
+    monkeypatch.setattr(inference, "build_model", lambda cfg: Mock(adapter_config=cfg.adapter))
+    monkeypatch.setattr(inference, "load_file", lambda path: {})
+    policy = inference.TrainedPi0Policy(tmp_path, device="cpu", disable_graph=disabled)
+    with np.load(tmp_path / "episode-0.npz") as episode:
+        payload = {
+            "observation/state": episode["state"][0],
+            "observation/image": episode["images/base_0_rgb"][0],
+            "observation/wrist_image": episode["images/left_wrist_0_rgb"][0],
+            "prompt": str(episode["prompt"][0]),
+            "graph": {
+                "schema_id": meta["graph_schema"]["id"],
+                **{k: episode[f"graph_{k}"][0] for k in ("features", "edges", "valid")},
+            },
+        }
+    _, graph = policy.transform(payload)
+    assert policy.metadata["graph_required"] is True
+    assert policy.metadata["graph_disabled"] is disabled
+    assert graph.valid.any().item() is not disabled
 
 
 def test_stats_are_train_only_and_chunks_do_not_cross_episodes(episodes, tokenizer_file):

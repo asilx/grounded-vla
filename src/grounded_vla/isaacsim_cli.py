@@ -110,6 +110,11 @@ def main():
         else:
             client = OpenPiTransport(args.uri, timeout=args.timeout)
             policy = CanonicalSimPolicy(client, config)
+            summary.update(
+                policy_metadata=policy.meta,
+                empty_graph=args.empty_graph,
+                graph_disabled=args.empty_graph or policy.graph_disabled,
+            )
             if args.empty_graph:
 
                 def graph_provider(obs):
@@ -148,8 +153,6 @@ def main():
                 critic_recorder = CriticObservationRecorder(policy.meta["graph_schema_id"])
             summary.update(
                 {
-                    "policy_metadata": policy.meta,
-                    "graph_disabled": args.empty_graph,
                     "critic_checkpoint": args.critic_checkpoint,
                     "recording_source": "policy_rollout_not_expert_demonstration",
                     "executor_factory": args.executor_factory,

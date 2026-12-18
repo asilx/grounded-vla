@@ -136,6 +136,13 @@ identity, cleanliness, grasp-success, or other fact is invented by the bridge.
 bundled module. For a connection-only baseline, replace the graph/critic options
 with `--empty-graph --no-critic`. Both ablations are explicit and recorded.
 
+In `summary.json`, `empty_graph` records the client's `--empty-graph` flag and
+`policy_metadata.graph_disabled` records the server's `--disable-graph` flag.
+The top-level `graph_disabled` is true if either flag is set, false if both
+are off, and null if the client supplies a graph and the server omits its
+setting. This reports the configured ablation. It cannot establish how much
+the graph influenced an action.
+
 Immediately before each action, the bridge checks joint limits and maximum
 displacement from **measured position**. Programmatic callers can supply an
 independent `action_guard(state, target)` to `IsaacSimEnvironment.from_config`;

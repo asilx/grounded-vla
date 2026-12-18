@@ -178,6 +178,12 @@ does not count as a rollout. A passing result says nothing about grasp success,
 collision avoidance or the critic. This mode excludes disturbances and critic
 recording.
 
+After the policy handshake, `policy-check.json` and the rollout's `result.json`
+include `graph_disabled`. With `grounded-vla-serve --disable-graph`, the server
+still requires the graph input but masks all nodes before inference. The field
+is true for this ablation, false for normal operation and null for servers
+that omit the setting. Check this field before comparing runs.
+
 ### Run a rollout
 
 Then run inside the Isaac environment, with the package installed. PyTorch and

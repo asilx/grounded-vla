@@ -108,7 +108,10 @@ def probe(tmp_path, monkeypatch):
         assert list(out.iterdir()) == [out / "policy-check.json"]
 
 
-def test_policy_check_uses_grounded_first_request_without_submitting_commands(probe):
+@pytest.mark.parametrize("disabled", [True, False, None])
+def test_policy_check_uses_grounded_first_request_without_submitting_commands(probe, disabled):
+    if disabled is not None:
+        probe.client.metadata["graph_disabled"] = disabled
     sys.argv.extend(["--uri", "ws://localhost:9123", "--timeout", "2"])
     pick_place_cli.main()
     probe.reader.read.assert_called_once()
@@ -126,6 +129,7 @@ def test_policy_check_uses_grounded_first_request_without_submitting_commands(pr
     assert report["ready"] and report["stage"] == "complete"
     assert report["contract"] == "pick:cargo" and report["prompt"] == payload["prompt"]
     assert report["graph_schema_id"] == payload["graph"]["schema_id"]
+    assert report["graph_disabled"] is disabled
     assert report["proposed_steps"] == 3 and report["submitted_actions"] == 0
     assert report["first_target"]["panda_joint1"] == pytest.approx(0.01)
     assert report["measurement"]["source"] == "cpu_fixture"

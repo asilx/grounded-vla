@@ -81,6 +81,7 @@ def _check_policy(args, environment, task_config, observation, sample, report):
     with closing(OpenPiTransport(args.uri, timeout=args.timeout)) as client:
         report["stage"] = "policy_metadata"
         policy = CanonicalSimPolicy(client, environment.config)
+        report["graph_disabled"] = policy.graph_disabled
         report["policy_graph_schema_id"] = policy.meta["graph_schema_id"]
         report["policy_horizon"] = policy.max_horizon
         if not 1 <= args.execute_steps <= policy.max_horizon:
@@ -244,6 +245,8 @@ def main():
         )
         client = OpenPiTransport(args.uri, timeout=args.timeout)
         canonical = CanonicalSimPolicy(client, sim_config)
+        summary["policy_metadata"] = canonical.meta
+        summary["graph_disabled"] = canonical.graph_disabled
         evaluator = PickPlaceEvaluator(task_config)
         executor, policy, grounder, planner = build_pick_place(
             task_config,
@@ -271,7 +274,6 @@ def main():
                 window_size=predictor.config.max_frames,
                 period=sim_config.control_period_seconds,
             )
-        summary["policy_metadata"] = policy.meta
         summary["critic_checkpoint"] = args.critic_checkpoint
         original_step = environment.step
         submitted = 0

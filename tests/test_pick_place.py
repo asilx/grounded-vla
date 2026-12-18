@@ -877,6 +877,7 @@ def test_run_cli_saves_replayable_measurements_and_digest(config, tmp_path, monk
         steps_per_action=1,
     )
     client.metadata["action_convention"] = sim.action_convention
+    client.metadata["graph_disabled"] = True
     closed = []
     client.close = lambda: closed.append("client")
     monkeypatch.setitem(
@@ -929,6 +930,7 @@ def test_run_cli_saves_replayable_measurements_and_digest(config, tmp_path, monk
         pick_place_cli.main()
     assert env.paused and closed == ["client", "app"]
     result = json.loads((out / "result.json").read_text())
+    assert result["graph_disabled"] is True
     measurements = (out / "scene-measurements.jsonl").read_bytes()
     assert result["scene_measurements"]["sha256"] == hashlib.sha256(measurements).hexdigest()
     assert result["scene_measurements"]["samples"] == (3 if fail_read else 9)

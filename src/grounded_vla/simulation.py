@@ -39,6 +39,10 @@ class CanonicalSimPolicy:
         for key, value in expected.items():
             if meta.get(key) != value:
                 raise ValueError(f"Policy metadata mismatch for {key}: expected {value!r}")
+        # Older servers only declare the input contract, not the adapter setting.
+        self.graph_disabled = meta.get("graph_disabled")
+        if self.graph_disabled is not None and type(self.graph_disabled) is not bool:
+            raise ValueError("Invalid server metadata: graph_disabled must be boolean")
         period = meta.get("control_period_seconds")
         if (
             not isinstance(period, (float, int))

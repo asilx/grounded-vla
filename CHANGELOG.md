@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — graph ablation reporting
+
+- Record the policy server's `--disable-graph` setting in the Isaac rollout and
+  pick/place diagnostics. A server that masks graph nodes can still require
+  graph input. Older servers leave the setting unknown.
+
 ## Unreleased — first pick/place policy proposal
 
 - Add `grounded-vla-pick-place --check-policy` to send one grounded observation

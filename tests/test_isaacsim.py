@@ -1,5 +1,7 @@
 """Contract doubles: these tests do not run Isaac Sim physics or render a scene."""
 
+import json
+import sys
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -291,6 +293,8 @@ def test_no_blank_image_fallback(env):
         ("control_period_seconds", 0.1),
         ("control_period_seconds", float("nan")),
         ("graph_feature_dim", 0),
+        ("graph_disabled", "false"),
+        ("graph_disabled", 1),
     ],
 )
 def test_policy_handshake_rejects_incompatible_checkpoint(key, value):
@@ -298,6 +302,53 @@ def test_policy_handshake_rejects_incompatible_checkpoint(key, value):
     client.metadata[key] = value
     with pytest.raises(ValueError):
         CanonicalSimPolicy(client, config())
+
+
+@pytest.mark.parametrize(
+    ("server_disabled", "empty_graph", "expected"),
+    [
+        (True, False, True),
+        (False, False, False),
+        (False, True, True),
+        (None, False, None),
+        (None, True, True),
+    ],
+)
+def test_rollout_reports_graph_ablation_source(
+    env, tmp_path, monkeypatch, server_disabled, empty_graph, expected
+):
+    from grounded_vla import isaacsim_cli
+    from grounded_vla.backends import openpi
+
+    client = Client(env.config)
+    if server_disabled is not None:
+        client.metadata["graph_disabled"] = server_disabled
+    client.close = lambda: None
+    app = SimpleNamespace(close=lambda: None)
+    monkeypatch.setitem(sys.modules, "isaacsim", SimpleNamespace(SimulationApp=lambda options: app))
+    monkeypatch.setattr(IsaacSimConfig, "load", lambda path: env.config)
+    monkeypatch.setattr(IsaacSimEnvironment, "from_config", lambda *a, **kw: env)
+    monkeypatch.setattr(openpi, "OpenPiTransport", lambda *a, **kw: client)
+    out = tmp_path / "run"
+    args = [
+        "grounded-vla-isaacsim",
+        "sim.json",
+        "--prompt",
+        "pick",
+        "--max-steps",
+        "1",
+        "--no-critic",
+        "--out",
+        str(out),
+    ]
+    args += ["--empty-graph"] if empty_graph else ["--graph-provider", f"{__name__}:snapshot"]
+    monkeypatch.setattr(sys, "argv", args)
+    isaacsim_cli.main()
+    report = json.loads((out / "summary.json").read_text())
+    assert report["graph_disabled"] is expected
+    assert report["empty_graph"] is empty_graph
+    assert report["policy_metadata"].get("graph_disabled") is server_disabled
+    assert len(client.calls[0]["graph"]["valid"]) == (0 if empty_graph else 1)
 
 
 def test_canonical_wire_payload_has_camera_state_graph_and_prompt(env):

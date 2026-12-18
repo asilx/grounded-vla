@@ -11,9 +11,15 @@ import numpy as np
 import torch
 from safetensors.torch import load_file
 
+from grounded_vla.training.checkpoint import load_action_expert, load_action_io
 from grounded_vla.training.config import TrainConfig
-from grounded_vla.training.checkpoint import load_action_io, load_action_expert
-from grounded_vla.training.data import CAMERAS, collate, observation_arrays, decode_action_chunk, action_encoding
+from grounded_vla.training.data import (
+    CAMERAS,
+    action_encoding,
+    collate,
+    decode_action_chunk,
+    observation_arrays,
+)
 from grounded_vla.training.graph import GraphBatch
 from grounded_vla.training.runtime import sha256, verify_runtime
 from grounded_vla.training.tokenizer import Pi0Tokenizer
@@ -82,7 +88,7 @@ class TrainedPi0Policy:
             load_file(str(checkpoint / "adapter.safetensors")), strict=True
         )
         load_action_io(checkpoint, self.model, config.train_action_io)
-        load_action_expert(checkpoint,self.model,config.train_action_expert)
+        load_action_expert(checkpoint, self.model, config.train_action_expert)
         self.model.to(device).eval()
         self.tokenizer = Pi0Tokenizer(tokenizer)
         self.device, self.num_steps, self.disable_graph = device, num_steps, disable_graph
@@ -90,12 +96,14 @@ class TrainedPi0Policy:
         self._lock = threading.Lock()
         self.metadata = {
             "policy": "grounded-vla-pi0",
-            "checkpoint_step": metadata['step'],
+            "checkpoint_step": metadata["step"],
             "robot_interface_adaptation": config.train_action_io,
             "action_expert_adaptation": config.train_action_expert,
-            "base_checkpoint_sha256": metadata['identity']['base_checkpoint'],
-            "inference_noise": 'zero' if zero_noise else 'gaussian',
+            "base_checkpoint_sha256": metadata["identity"]["base_checkpoint"],
+            "inference_noise": "zero" if zero_noise else "gaussian",
+            # The ablation masks validated nodes after receiving the usual graph.
             "graph_required": True,
+            "graph_disabled": self.disable_graph,
             "graph_schema_id": self.meta["graph_schema"]["id"],
             "graph_feature_dim": len(self.meta["graph_schema"]["features"]),
             "graph_relation_types": len(self.meta["graph_schema"]["relations"]),
@@ -144,7 +152,7 @@ class TrainedPi0Policy:
         with self._lock:
             obs, graph = self.transform(payload)
             if noise is None and self.zero_noise:
-                noise = torch.zeros((1,self.metadata['action_horizon'],32),device=self.device)
+                noise = torch.zeros((1, self.metadata["action_horizon"], 32), device=self.device)
             noise = noise.to(self.device) if noise is not None else None
             result = self.model.grounded_actions(
                 torch.device(self.device), obs, graph, noise=noise, num_steps=self.num_steps
