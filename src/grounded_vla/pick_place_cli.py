@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
@@ -201,8 +202,10 @@ def main():
         or args.execute_steps < 1
         or args.max_replans < 0
         or args.max_plans < 1
+        or not math.isfinite(args.timeout)
+        or args.timeout <= 0
     ):
-        parser.error("Invalid budgets, seed or perturbation magnitude (0, 0.2] m")
+        parser.error("Invalid budgets, timeout, seed or perturbation magnitude (0, 0.2] m")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=False)
     if args.check_scene or args.check_policy:
@@ -216,6 +219,21 @@ def main():
         "recording_source": "policy_rollout_with_measured_inspection_holds_not_expert",
         "simulation_config": asdict(sim_config),
         "task_config": asdict(task_config),
+        "critic_checkpoint": args.critic_checkpoint,
+        "execution_config": {
+            "max_steps": args.max_steps,
+            "execute_steps": args.execute_steps,
+            "max_plans": args.max_plans,
+            "max_replans": args.max_replans,
+            "timeout_seconds": args.timeout,
+            "action_guard": args.action_guard,
+            "critic": None,
+            "perturbation": (
+                {"step": args.perturb_step, "shift_metres": args.shift_metres}
+                if args.scenario == "target-shift"
+                else None
+            ),
+        },
         "task_success": False,
         "reason": "incomplete",
         "perturbation_applied": False,
@@ -260,9 +278,15 @@ def main():
         monitor = None
         if args.critic_checkpoint:
             from grounded_vla.learning.temporal_vit import TemporalMonitor, ViTWindowPredictor
+            from grounded_vla.training.runtime import sha256
 
             if args.critic_camera not in sim_config.camera_paths:
                 raise ValueError("Monitor camera is not configured")
+            summary["execution_config"]["critic"] = {
+                "checkpoint_sha256": sha256(args.critic_checkpoint),
+                "camera": args.critic_camera,
+                "device": args.critic_device,
+            }
             predictor = ViTWindowPredictor(
                 args.critic_checkpoint,
                 device=args.critic_device,
@@ -274,7 +298,6 @@ def main():
                 window_size=predictor.config.max_frames,
                 period=sim_config.control_period_seconds,
             )
-        summary["critic_checkpoint"] = args.critic_checkpoint
         original_step = environment.step
         submitted = 0
         rng = np.random.default_rng(args.seed)

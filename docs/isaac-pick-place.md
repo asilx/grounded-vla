@@ -275,7 +275,7 @@ Verified success requires the reported run to have succeeded without a runtime
 error, independent raw-measurement success, and an actually applied disturbance
 for `target-shift`. A final result with a missing or corrupt recording counts
 as a failed attempt with a `verification_error`. Replaying valid measurements does not
-turn a failed runtime into a successful run. Without the flag, `score_mode` is
+turn a failed runtime into a successful run. Without either replay flag, `score_mode` is
 `reported` and the aggregator trusts stored outcomes. Revised raw scoring is
 explicitly identified as `grounded-vla-pick-place-measurements-v2`.
 
@@ -292,6 +292,63 @@ supplies a source label. Failed audits count in the unknown-source group
 discover attempts omitted by the caller or deduplicate copied result files under
 new names. These are oracle-control metrics, not learned-perception or real-robot
 generalization measurements. CPU fixture records retain their own source label.
+
+## Compare graph-enabled and disabled runs
+
+Use one trained checkpoint with the same planner, observations, critic settings
+and control budgets. Run the policy server normally for the first condition,
+then restart it with `--disable-graph` for the second. Both conditions send
+the same graph format. The disabled server masks all nodes before inference.
+The symbolic executor stays active in both conditions.
+
+For a deterministic noise input, use `--zero-noise` on both servers. For Gaussian
+noise, restart the server with the same `--inference-seed` before each paired
+attempt. Prior requests, including `--check-policy`, advance its random state.
+The rollout `--seed` controls disturbance direction and labels the pair.
+Changing this seed alone does not create new nominal scenes.
+
+~~~bash
+# Policy terminal, first condition. Restart with --disable-graph for the second.
+grounded-vla-serve /absolute/path/to/checkpoint --zero-noise
+
+# Isaac terminal. Repeat with a fresh output directory runs/graph-off-7.
+grounded-vla-pick-place \
+  configs/isaac-pick-place.example.json configs/pick-place.example.json \
+  --no-critic --scenario target-shift --seed 7 --perturb-step 10 \
+  --shift-metres 0.08 --execute-steps 3 --max-steps 4000 --out runs/graph-on-7
+
+# CPU evaluation. Include all attempts for this experiment.
+grounded-vla-evaluate-pick-place runs/graph-*/result.json \
+  --compare-graph --out runs/graph-comparison.json
+~~~
+
+`--compare-graph` enables raw measurement verification. Each scenario,
+verified measurement source and seed needs exactly one replayable attempt per
+graph setting. The evaluator checks the initial object, goal and gripper poses
+and finger positions for exact equality. It also matches simulation and task
+configs, execution budgets, action guard name, critic, disturbance schedule
+and policy metadata apart from the graph switch. When both disturbances were
+applied, the offsets must agree. A run that ends before its planned shift
+receives no success credit.
+
+The server computes `checkpoint_sha256` once at startup from the checkpoint
+metadata and adapter weights, including any trained action interface or expert.
+The metadata contains the verified base model and tokenizer hashes. These
+checks cannot verify identical camera pixels, USD file contents at the same
+path, random number generator state or callback implementations.
+
+Read `graph_comparison.groups` separately for each scenario, source and
+configuration. Each group lists the paired paths and outcomes by seed,
+the two success rates, `enabled_only`, `disabled_only`, `both_succeeded`
+and `both_failed`. The difference in percentage points is the enabled rate
+minus the disabled rate, multiplied by 100. Runtime failures with valid
+recordings and matching settings count as failures in their pairs.
+
+Check `unpaired_runs` and each excluded run's `unpaired_reason` before
+interpreting the comparison. Ambiguous retries, incomplete attempts, failed
+audits and older records without the required metadata remain in the overall
+counts. No matched pairs produces an empty group list. The paired rates
+describe the matched subset only.
 
 ## CPU checks and native validation boundary
 

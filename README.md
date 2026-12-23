@@ -62,6 +62,10 @@ The evaluator checks raw contact/pose continuity, measurement digests and sample
 counts, preserves failed attempts, and reports nominal/disturbed scenarios and
 measurement sources separately. See [the replay workflow](docs/isaac-pick-place.md#critic-and-recordings).
 
+Use `--compare-graph` to [compare graph-enabled and disabled runs](docs/isaac-pick-place.md#compare-graph-enabled-and-disabled-runs)
+of the same checkpoint. It replays measurements, reports paired success rates
+and their difference, and explains which attempts could not be matched.
+
 Docker setup: [two-container build and run instructions](docs/docker.md).
 `Dockerfile.train` includes π0 and ViT training/serving;
 `Dockerfile.isaacsim` uses the official NVIDIA runtime for simulation and online

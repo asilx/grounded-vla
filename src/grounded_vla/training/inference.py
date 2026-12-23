@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import threading
 from pathlib import Path
@@ -24,6 +25,19 @@ from grounded_vla.training.graph import GraphBatch
 from grounded_vla.training.runtime import sha256, verify_runtime
 from grounded_vla.training.tokenizer import Pi0Tokenizer
 from grounded_vla.training.train import build_model
+
+
+def _checkpoint_digest(checkpoint, config):
+    """Identify the inference artifacts, including the verified base and tokenizer IDs."""
+    files = ["metadata.json", "adapter.safetensors"]
+    if config.train_action_io:
+        files.append("action_io.safetensors")
+    if config.train_action_expert:
+        files.append("action_expert.safetensors")
+    digest = hashlib.sha256()
+    for name in files:
+        digest.update(f"{name} {sha256(checkpoint / name)}\n".encode("ascii"))
+    return digest.hexdigest()
 
 
 def canonical_inputs(payload, preset):
@@ -97,6 +111,9 @@ class TrainedPi0Policy:
         self.metadata = {
             "policy": "grounded-vla-pi0",
             "checkpoint_step": metadata["step"],
+            "checkpoint_sha256": _checkpoint_digest(checkpoint, config),
+            "denoising_steps": num_steps,
+            "inference_precision": config.precision,
             "robot_interface_adaptation": config.train_action_io,
             "action_expert_adaptation": config.train_action_expert,
             "base_checkpoint_sha256": metadata["identity"]["base_checkpoint"],

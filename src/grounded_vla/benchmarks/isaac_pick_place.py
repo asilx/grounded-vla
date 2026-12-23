@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from grounded_vla.benchmarks.graph_comparison import compare_graph_runs
 from grounded_vla.perception.isaac_scene import (
     PickPlaceConfig,
     SceneSample,
@@ -121,7 +122,7 @@ class PickPlaceEvaluator:
         }
 
 
-def replay_measurements(path, config):
+def replay_measurements(path, config, *, include_initial_pose=False):
     """Re-score saved raw samples; ignore all recorded predicate/score annotations.
 
     Requires NumPy only, with no simulator, policy, belief store or PyTorch.
@@ -142,7 +143,19 @@ def replay_measurements(path, config):
                 raise ValueError(f"{path}:{line_number}: {exc}") from exc
     if evaluator.samples == 0:
         raise ValueError(f"{path}: no scene measurements")
-    return {**evaluator.result(), "measurements_sha256": digest.hexdigest()}
+    result = {**evaluator.result(), "measurements_sha256": digest.hexdigest()}
+    if include_initial_pose:
+        result["initial_pose"] = {
+            name: getattr(evaluator.initial, name)
+            for name in (
+                "object_position",
+                "goal_position",
+                "gripper_position",
+                "gripper_orientation",
+                "finger_positions",
+            )
+        }
+    return result
 
 
 def _counts(runs):
@@ -157,14 +170,16 @@ def _counts(runs):
     }
 
 
-def aggregate(paths, *, verify_measurements=False):
+def aggregate(paths, *, verify_measurements=False, compare_graph=False):
     """Each supplied run counts, including startup errors and all retry attempts."""
+    verify_measurements = verify_measurements or compare_graph
     paths = list(paths)
     resolved_paths = [Path(path).resolve() for path in paths]
     if not paths or len(set(resolved_paths)) != len(paths):
         raise ValueError("Provide distinct run result paths")
     scored = []
     groups = {}
+    attempts = []
     for path, result_path in zip(paths, resolved_paths, strict=True):
         run = json.loads(result_path.read_text())
         if not isinstance(run, dict) or run.get("format") != "grounded-vla-pick-place-v1":
@@ -194,6 +209,7 @@ def aggregate(paths, *, verify_measurements=False):
                 measurements = replay_measurements(
                     result_path.with_name("scene-measurements.jsonl"),
                     PickPlaceConfig(**run["task_config"]),
+                    include_initial_pose=compare_graph,
                 )
                 saved = run.get("scene_measurements")
                 if saved is not None:
@@ -224,9 +240,11 @@ def aggregate(paths, *, verify_measurements=False):
                 raise ValueError("Measurement provenance must be a string")
             record["measurement_source"] = source
         scored.append(record)
+        if compare_graph:
+            attempts.append((run, record))
         key = (scenario, record["measurement_source"])
         groups.setdefault(key, []).append(record)
-    return {
+    result = {
         "scope": "simulator-oracle single-object pick/place; all supplied attempts",
         "score_mode": "verified_raw_measurements" if verify_measurements else "reported",
         "evaluation_protocol": EVALUATION_PROTOCOL if verify_measurements else None,
@@ -241,6 +259,9 @@ def aggregate(paths, *, verify_measurements=False):
         ],
         "runs": scored,
     }
+    if compare_graph:
+        result["graph_comparison"] = compare_graph_runs(attempts)
+    return result
 
 
 def main():
@@ -252,8 +273,15 @@ def main():
         action="store_true",
         help="Re-score sibling scene-measurements.jsonl using each result's saved task_config",
     )
+    parser.add_argument(
+        "--compare-graph",
+        action="store_true",
+        help="Replay measurements and pair graph-enabled and disabled runs under matched settings",
+    )
     args = parser.parse_args()
-    result = aggregate(args.results, verify_measurements=args.verify_measurements)
+    result = aggregate(
+        args.results, verify_measurements=args.verify_measurements, compare_graph=args.compare_graph
+    )
     with Path(args.out).open("x") as stream:
         json.dump(result, stream, indent=2)
         stream.write("\n")

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — paired graph comparison
+
+- Add `grounded-vla-evaluate-pick-place --compare-graph` to replay measurements
+  and compare matched graph-enabled and graph-disabled attempts. Report each
+  outcome pair and explain exclusions while retaining every attempt in totals.
+- Record execution budgets, disturbance schedules, critic settings, denoising
+  parameters and checkpoint digests for reproducible comparisons.
+
 ## Unreleased — graph ablation reporting
 
 - Record the policy server's `--disable-graph` setting in the Isaac rollout and

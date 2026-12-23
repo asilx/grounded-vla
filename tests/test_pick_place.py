@@ -580,6 +580,172 @@ def recorded_run(directory, config, rows, **overrides):
     return path
 
 
+def graph_run(directory, config, seed, disabled, *, rows=None, **changes):
+    shift = changes.get("scenario") == "target-shift"
+    settings = {
+        "seed": seed,
+        "graph_disabled": disabled,
+        "simulation_config": {"stage_path": "scene.usda"},
+        "execution_config": {
+            "max_steps": 100,
+            "execute_steps": 3,
+            "max_replans": 8,
+            "max_plans": 30,
+            "timeout_seconds": 10.0,
+            "action_guard": None,
+            "critic": None,
+            "perturbation": {"step": 2, "shift_metres": 0.08} if shift else None,
+        },
+        "policy_metadata": {
+            "graph_disabled": disabled,
+            "checkpoint_sha256": "a" * 64,
+            "inference_seed": seed,
+            "inference_noise": "gaussian",
+            "denoising_steps": 10,
+            "inference_precision": "float32",
+        },
+    }
+    settings.update(changes)
+    return recorded_run(directory, config, trajectory() if rows is None else rows, **settings)
+
+
+def test_paired_graph_comparison_replays_outcomes_and_counts_disagreements(tmp_path, config):
+    runs = []
+    for seed, (on, off) in enumerate([(True, True), (True, False), (False, False)]):
+        for disabled, succeeds in ((False, on), (True, off)):
+            # All runs claim success. Only the full recording proves a stable release.
+            rows = trajectory() if succeeds else trajectory()[:3]
+            runs.append(
+                graph_run(tmp_path / f"{seed}-{disabled}", config, seed, disabled, rows=rows)
+            )
+    report = aggregate(reversed(runs), compare_graph=True)
+    assert report["score_mode"] == "verified_raw_measurements"
+    assert report["started_runs"] == 6 and report["successful_runs"] == 3
+    comparison = report["graph_comparison"]
+    assert comparison["matched_pairs"] == 3 and comparison["unpaired_runs"] == 0
+    (group,) = comparison["groups"]
+    assert group["measurement_source"] == "cpu_measurement_fixture"
+    assert group["enabled_success_rate"] == pytest.approx(2 / 3)
+    assert group["disabled_success_rate"] == pytest.approx(1 / 3)
+    assert group["delta_percentage_points"] == pytest.approx(100 / 3)
+    assert group["enabled_only"] == group["both_succeeded"] == group["both_failed"] == 1
+    assert group["disabled_only"] == 0
+    assert [p["seed"] for p in group["pairs"]] == [0, 1, 2]
+    assert group["pairs"][1]["enabled_path"] == str(runs[2])
+    assert group["pairs"][1]["disabled_path"] == str(runs[3])
+    assert "graph_comparison" not in aggregate(runs)
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("execution_config", "max_steps", 101),
+        ("execution_config", "execute_steps", 1),
+        ("execution_config", "action_guard", "module:guard"),
+        ("simulation_config", "stage_path", "different.usda"),
+        ("task_config", "contact_force_min", 0.2),
+        ("policy_metadata", "checkpoint_sha256", "b" * 64),
+        ("policy_metadata", "inference_seed", 23),
+        ("policy_metadata", "denoising_steps", 5),
+        ("policy_metadata", "graph_disabled", False),
+        (None, "graph_disabled", 1),
+        (None, "seed", True),
+        (None, "execution_config", None),
+    ],
+)
+def test_paired_comparison_refuses_incompatible_records(tmp_path, config, section, key, value):
+    on = graph_run(tmp_path / "on", config, 0, False)
+    off = graph_run(tmp_path / "off", config, 0, True)
+    raw = json.loads(off.read_text())
+    (raw[section] if section else raw)[key] = value
+    off.write_text(json.dumps(raw))
+    report = aggregate([on, off], compare_graph=True)
+    assert report["started_runs"] == 2
+    assert report["graph_comparison"]["groups"] == []
+    assert report["graph_comparison"]["unpaired_runs"] == 2
+    assert all(run["unpaired_reason"] for run in report["runs"])
+
+
+def test_unpaired_retries_and_failures_stay_in_overall_totals(tmp_path, config):
+    paths = [
+        graph_run(tmp_path / "on", config, 0, False),
+        graph_run(tmp_path / "off", config, 0, True, task_success=False),
+        graph_run(tmp_path / "retry", config, 0, True),
+        graph_run(tmp_path / "solo", config, 1, True),
+        graph_run(tmp_path / "started", config, 2, False, reason="incomplete"),
+        graph_run(tmp_path / "corrupt", config, 2, True),
+        recorded_run(tmp_path / "legacy", config, trajectory(), seed=3),
+    ]
+    (paths[5].parent / "scene-measurements.jsonl").write_text("broken")
+    report = aggregate(paths, compare_graph=True)
+    assert report["started_runs"] == 7 and report["successful_runs"] == 4
+    assert report["incomplete_runs"] == report["verification_error_runs"] == 1
+    assert report["graph_comparison"]["matched_pairs"] == 0
+    assert report["graph_comparison"]["unpaired_runs"] == 7
+    assert all(run["unpaired_reason"] == "duplicate_attempt" for run in report["runs"][:3])
+    assert report["runs"][-1]["graph_disabled"] is None
+
+
+def test_comparison_separates_sources_and_checks_initial_pose(tmp_path, config):
+    shifted = [replace(trajectory()[0], object_position=(0.405, 0, 0.02)), *trajectory()[1:]]
+    other = [replace(row, source="other_fixture") for row in trajectory()]
+    runs = [
+        graph_run(tmp_path / "on", config, 4, False),
+        graph_run(tmp_path / "off", config, 4, True, rows=shifted),
+        graph_run(tmp_path / "other-on", config, 4, False, rows=other, reason="error"),
+        graph_run(tmp_path / "other-off", config, 4, True, rows=other),
+    ]
+    report = aggregate(runs, compare_graph=True)
+    assert report["runs"][0]["unpaired_reason"] == "initial_pose_mismatch"
+    (group,) = report["graph_comparison"]["groups"]
+    assert group["measurement_source"] == "other_fixture"
+    assert group["disabled_only"] == 1
+    assert group["delta_percentage_points"] == -100
+
+
+def test_graph_comparison_matches_shift_direction_and_keeps_early_failures(tmp_path, config):
+    def disturbed(seed, disabled, dx):
+        return graph_run(
+            tmp_path / f"shift-{seed}-{disabled}",
+            config,
+            seed,
+            disabled,
+            scenario="target-shift",
+            perturbation_applied=dx is not None,
+            perturbation_offset_m=[dx, 0, 0] if dx is not None else None,
+        )
+
+    paths = [
+        disturbed(0, False, 0.08),
+        disturbed(0, True, -0.08),
+        disturbed(1, False, -0.08),
+        disturbed(1, True, None),
+        graph_run(tmp_path / "on", config, 1, False),
+        graph_run(tmp_path / "off", config, 1, True),
+    ]
+    report = aggregate(paths, compare_graph=True)
+    assert report["runs"][0]["unpaired_reason"] == "perturbation_mismatch"
+    assert not report["runs"][3]["success"]
+    groups = {group["scenario"]: group for group in report["graph_comparison"]["groups"]}
+    assert groups["nominal"]["both_succeeded"] == 1
+    assert groups["target-shift"]["enabled_only"] == 1
+
+
+def test_graph_comparison_keeps_distinct_checkpoints_in_separate_groups(tmp_path, config):
+    paths = []
+    for seed in (0, 1):
+        for disabled in (False, True):
+            path = graph_run(tmp_path / f"{seed}-{disabled}", config, seed, disabled)
+            raw = json.loads(path.read_text())
+            raw["policy_metadata"]["checkpoint_sha256"] = str(seed) * 64
+            path.write_text(json.dumps(raw))
+            paths.append(path)
+    report = aggregate(paths, compare_graph=True)
+    groups = report["graph_comparison"]["groups"]
+    assert len({group["configuration_sha256"] for group in groups}) == 2
+    assert all(group["matched_pairs"] == 1 for group in groups)
+
+
 def test_replay_ignores_recorded_predicates_and_score_claims(config, tmp_path):
     rows = [sample(t / 10, cargo=(0.6, 0, 0.02)) for t in range(9)]
     path = tmp_path / "measurements.jsonl"
@@ -753,8 +919,10 @@ def test_result_symlinks_replay_their_own_runs_measurements(config, tmp_path):
         aggregate([success, success_link], verify_measurements=True)
 
 
-def test_evaluation_cli_does_not_import_torch_or_isaac(config, tmp_path):
-    path = recorded_run(tmp_path / "run", config, trajectory())
+@pytest.mark.parametrize("mode", ["--verify-measurements", "--compare-graph"])
+def test_evaluation_cli_does_not_import_torch_or_isaac(config, tmp_path, mode):
+    on = graph_run(tmp_path / "on", config, 0, False)
+    off = graph_run(tmp_path / "off", config, 0, True, rows=trajectory()[:3])
     output = tmp_path / "score.json"
     completed = subprocess.run(
         [
@@ -764,8 +932,9 @@ def test_evaluation_cli_does_not_import_torch_or_isaac(config, tmp_path):
                 "import sys; from grounded_vla.benchmarks.isaac_pick_place import main; "
                 "main(); assert 'torch' not in sys.modules; assert 'isaacsim' not in sys.modules"
             ),
-            str(path),
-            "--verify-measurements",
+            str(on),
+            str(off),
+            mode,
             "--out",
             str(output),
         ],
@@ -774,7 +943,10 @@ def test_evaluation_cli_does_not_import_torch_or_isaac(config, tmp_path):
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
-    assert json.loads(output.read_text())["successful_runs"] == 1
+    report = json.loads(output.read_text())
+    assert report["successful_runs"] == 1
+    if mode == "--compare-graph":
+        assert report["graph_comparison"]["matched_pairs"] == 1
 
 
 def test_abrupt_exit_during_startup_leaves_a_countable_result(tmp_path, monkeypatch):
@@ -810,6 +982,7 @@ def test_abrupt_exit_during_startup_leaves_a_countable_result(tmp_path, monkeypa
     result = json.loads(path.read_text())
     assert result["reason"] == "incomplete" and result["task_success"] is False
     assert result["seed"] == 7 and result["scenario"] == "target-shift"
+    assert result["execution_config"]["perturbation"] == {"step": 10, "shift_metres": 0.08}
     report = aggregate([path], verify_measurements=True)
     assert report["started_runs"] == report["incomplete_runs"] == 1
     assert report["successful_runs"] == report["verification_error_runs"] == 0
@@ -931,6 +1104,9 @@ def test_run_cli_saves_replayable_measurements_and_digest(config, tmp_path, monk
     assert env.paused and closed == ["client", "app"]
     result = json.loads((out / "result.json").read_text())
     assert result["graph_disabled"] is True
+    assert result["execution_config"]["max_steps"] == 8
+    assert result["execution_config"]["execute_steps"] == 3
+    assert result["execution_config"]["perturbation"] is None
     measurements = (out / "scene-measurements.jsonl").read_bytes()
     assert result["scene_measurements"]["sha256"] == hashlib.sha256(measurements).hexdigest()
     assert result["scene_measurements"]["samples"] == (3 if fail_read else 9)

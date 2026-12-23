@@ -46,7 +46,14 @@ def test_policy_metadata_matches_inference_graph_mask(
     monkeypatch.setattr(inference, "verify_runtime", lambda: None)
     monkeypatch.setattr(inference, "build_model", lambda cfg: Mock(adapter_config=cfg.adapter))
     monkeypatch.setattr(inference, "load_file", lambda path: {})
+    (tmp_path / "adapter.safetensors").write_bytes(b"first adapter")
     policy = inference.TrainedPi0Policy(tmp_path, device="cpu", disable_graph=disabled)
+    other = inference.TrainedPi0Policy(tmp_path, device="cpu", disable_graph=not disabled)
+    assert policy.metadata["checkpoint_sha256"] == other.metadata["checkpoint_sha256"]
+    assert policy.metadata["denoising_steps"] == 10
+    (tmp_path / "adapter.safetensors").write_bytes(b"second adapter")
+    changed = inference.TrainedPi0Policy(tmp_path, device="cpu", disable_graph=disabled)
+    assert policy.metadata["checkpoint_sha256"] != changed.metadata["checkpoint_sha256"]
     with np.load(tmp_path / "episode-0.npz") as episode:
         payload = {
             "observation/state": episode["state"][0],
