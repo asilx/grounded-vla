@@ -145,15 +145,13 @@ def _run_check(args, sim_config, task_config, out):
     print(f"Wrote pick/place {kind} check to {path}")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_rollout_arguments(parser):
+    """Use the same control budgets and critic choices for single and paired runs."""
     parser.add_argument("simulation_config")
     parser.add_argument("task_config")
     parser.add_argument("--uri", default="ws://localhost:8000")
     parser.add_argument("--out", required=True)
     parser.add_argument("--gui", action="store_true")
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--scenario", choices=("nominal", "target-shift"), default="nominal")
     parser.add_argument("--perturb-step", type=int, default=10)
     parser.add_argument("--shift-metres", type=float, default=0.08)
     parser.add_argument("--max-steps", type=int, default=4000)
@@ -165,6 +163,17 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--critic-checkpoint")
     mode.add_argument("--no-critic", action="store_true")
+    parser.add_argument("--critic-device", default="cpu")
+    parser.add_argument("--critic-camera", default="base_0_rgb")
+    parser.add_argument("--record-critic-context", action="store_true")
+    return mode
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = add_rollout_arguments(parser)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--scenario", choices=("nominal", "target-shift"), default="nominal")
     mode.add_argument(
         "--check-scene",
         action="store_true",
@@ -175,9 +184,6 @@ def main():
         action="store_true",
         help="Check one grounded policy response and its first target without applying commands",
     )
-    parser.add_argument("--critic-device", default="cpu")
-    parser.add_argument("--critic-camera", default="base_0_rgb")
-    parser.add_argument("--record-critic-context", action="store_true")
     args = parser.parse_args()
     if args.check_scene and (
         args.scenario != "nominal" or args.record_critic_context or args.action_guard
@@ -187,6 +193,19 @@ def main():
         )
     if args.check_policy and (args.scenario != "nominal" or args.record_critic_context):
         parser.error("--check-policy cannot apply a disturbance or record critic context")
+    if not args.check_scene and args.seed < 0:
+        parser.error("Invalid seed")
+    sim_config, task_config = load_configs(parser, args, check_scene=args.check_scene)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=False)
+    if args.check_scene or args.check_policy:
+        _run_check(args, sim_config, task_config, out)
+        return
+    summary = start_rollout(args, sim_config, task_config, out)
+    run_rollout(args, sim_config, task_config, out, summary)
+
+
+def load_configs(parser, args, *, check_scene=False):
     from grounded_vla.backends.isaacsim import IsaacSimConfig
     from grounded_vla.perception.isaac_scene import PickPlaceConfig
 
@@ -194,9 +213,8 @@ def main():
     task_config = PickPlaceConfig.load(args.task_config)
     if sim_config.control_period_seconds > task_config.max_sample_gap:
         parser.error("Control period exceeds the task's maximum sample interval")
-    if not args.check_scene and (
-        args.seed < 0
-        or args.perturb_step < 1
+    if not check_scene and (
+        args.perturb_step < 1
         or not 0 < args.shift_metres <= 0.2
         or args.max_steps < 1
         or args.execute_steps < 1
@@ -205,12 +223,12 @@ def main():
         or not math.isfinite(args.timeout)
         or args.timeout <= 0
     ):
-        parser.error("Invalid budgets, timeout, seed or perturbation magnitude (0, 0.2] m")
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=False)
-    if args.check_scene or args.check_policy:
-        _run_check(args, sim_config, task_config, out)
-        return
+        parser.error("Invalid budgets, timeout or perturbation magnitude (0, 0.2] m")
+    return sim_config, task_config
+
+
+def start_rollout(args, sim_config, task_config, out, *, episode_timeout=None):
+    """Publish an incomplete attempt before launching the simulator."""
     summary = {
         "format": "grounded-vla-pick-place-v1",
         "seed": args.seed,
@@ -238,8 +256,14 @@ def main():
         "reason": "incomplete",
         "perturbation_applied": False,
     }
+    if episode_timeout is not None:
+        summary["execution_config"]["episode_timeout_seconds"] = episode_timeout
+    _write_result(out / "result.json", summary)
+    return summary
+
+
+def run_rollout(args, sim_config, task_config, out, summary, *, expected_policy=None):
     result_path = out / "result.json"
-    _write_result(result_path, summary)
     app = environment = client = recorder = critic_recorder = executor = None
     grounder = planner = evaluator = None
     try:
@@ -265,6 +289,12 @@ def main():
         canonical = CanonicalSimPolicy(client, sim_config)
         summary["policy_metadata"] = canonical.meta
         summary["graph_disabled"] = canonical.graph_disabled
+        if expected_policy is not None:
+            from grounded_vla.benchmarks.graph_comparison import policy_identity
+
+            policy_identity(canonical.meta, expected_policy["graph_disabled"])
+            if canonical.meta != expected_policy:
+                raise ValueError("Policy metadata differs from the planned benchmark session")
         evaluator = PickPlaceEvaluator(task_config)
         executor, policy, grounder, planner = build_pick_place(
             task_config,

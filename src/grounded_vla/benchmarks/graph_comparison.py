@@ -59,18 +59,9 @@ def _check_execution(run, settings):
         raise ValueError("unexpected_perturbation")
 
 
-def _conditions(run):
-    """Identify the experiment independently of the graph switch and per-pair seed."""
-    sim = run.get("simulation_config")
-    settings = run.get("execution_config")
-    if not isinstance(sim, dict) or not sim or not isinstance(settings, dict):
-        raise ValueError("missing_configuration")
-    _check_execution(run, settings)
-    metadata = run.get("policy_metadata")
-    if (
-        not isinstance(metadata, dict)
-        or metadata.get("graph_disabled") is not run["graph_disabled"]
-    ):
+def policy_identity(metadata, disabled):
+    """Check the same policy fields before collection and during offline replay."""
+    if not isinstance(metadata, dict) or metadata.get("graph_disabled") is not disabled:
         raise ValueError("inconsistent_graph_metadata")
     policy = dict(metadata)
     del policy["graph_disabled"]
@@ -85,6 +76,17 @@ def _conditions(run):
         or (policy["inference_noise"] == "gaussian" and seed is None)
     ):
         raise ValueError("missing_policy_identity")
+    return policy, seed
+
+
+def _conditions(run):
+    """Identify the experiment independently of the graph switch and per-pair seed."""
+    sim = run.get("simulation_config")
+    settings = run.get("execution_config")
+    if not isinstance(sim, dict) or not sim or not isinstance(settings, dict):
+        raise ValueError("missing_configuration")
+    _check_execution(run, settings)
+    policy, seed = policy_identity(run.get("policy_metadata"), run["graph_disabled"])
     try:
         signature = _digest([sim, run["task_config"], settings, policy])
     except ValueError as exc:

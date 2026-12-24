@@ -1,5 +1,25 @@
 # Packaged validation
 
+## Multi-seed graph benchmark — 24 December 2026
+
+The full CPU suite passed **360 tests with no skips** with Python 3.12.16,
+PyTorch 2.7.1+cpu, torchvision 0.22.1+cpu, NumPy 1.26.4, pytest 9.2.0 and
+the [pinned OpenPI setup](pi0-training.md). The WebSocket regression checks
+that each graph mode reproduces the first action chunk from a separately
+seeded native π0 policy, including after a reconnect.
+
+A separate [benchmark CLI check](isaac-pick-place.md#run-a-multi-seed-graph-benchmark)
+used a reduced-size native π0 model after one adapter training step on synthetic
+canonical data. The policy server used websockets 15.0.1 and the rollout client
+used 12.0. Across seeds 0 and 1, both scenarios and both graph modes, the
+evaluator matched all four pairs. The check verified the actual graph masks
+and Gaussian inputs at inference. The scene and motion came from fixed CPU
+fixtures. Isaac GPU physics and policy performance remain unmeasured.
+
+Ruff 0.17.8 passed lint and formatting checks on all changed Python files.
+The repository-wide checks still report 84 existing lint findings and 15
+files requiring formatting.
+
 ## Pick/place evidence and replay — 24 November 2026
 
 Validated from a fresh Git checkout with Python 3.12.14, PyTorch 2.7.1+cpu,

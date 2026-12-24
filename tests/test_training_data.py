@@ -1,4 +1,5 @@
 # ruff: noqa: E402
+import asyncio
 import json
 from unittest.mock import Mock
 
@@ -21,10 +22,8 @@ from grounded_vla.training.recording import EpisodeRecorder
 from grounded_vla.training.tokenizer import Pi0Tokenizer
 
 
-@pytest.mark.parametrize("disabled", [True, False])
-def test_policy_metadata_matches_inference_graph_mask(
-    tmp_path, episodes, tokenizer_file, monkeypatch, disabled
-):
+@pytest.fixture
+def cpu_policy_inputs(tmp_path, episodes, tokenizer_file, monkeypatch):
     pytest.importorskip("safetensors")
     from grounded_vla.training import inference
 
@@ -47,15 +46,12 @@ def test_policy_metadata_matches_inference_graph_mask(
     monkeypatch.setattr(inference, "build_model", lambda cfg: Mock(adapter_config=cfg.adapter))
     monkeypatch.setattr(inference, "load_file", lambda path: {})
     (tmp_path / "adapter.safetensors").write_bytes(b"first adapter")
-    policy = inference.TrainedPi0Policy(tmp_path, device="cpu", disable_graph=disabled)
-    other = inference.TrainedPi0Policy(tmp_path, device="cpu", disable_graph=not disabled)
-    assert policy.metadata["checkpoint_sha256"] == other.metadata["checkpoint_sha256"]
-    assert policy.metadata["denoising_steps"] == 10
-    (tmp_path / "adapter.safetensors").write_bytes(b"second adapter")
-    changed = inference.TrainedPi0Policy(tmp_path, device="cpu", disable_graph=disabled)
-    assert policy.metadata["checkpoint_sha256"] != changed.metadata["checkpoint_sha256"]
+    return inference.TrainedPi0Policy, _policy_payload(tmp_path, meta)
+
+
+def _policy_payload(tmp_path, meta):
     with np.load(tmp_path / "episode-0.npz") as episode:
-        payload = {
+        return {
             "observation/state": episode["state"][0],
             "observation/image": episode["images/base_0_rgb"][0],
             "observation/wrist_image": episode["images/left_wrist_0_rgb"][0],
@@ -65,10 +61,86 @@ def test_policy_metadata_matches_inference_graph_mask(
                 **{k: episode[f"graph_{k}"][0] for k in ("features", "edges", "valid")},
             },
         }
+
+
+@pytest.mark.parametrize("disabled", [True, False])
+def test_policy_metadata_matches_inference_graph_mask(tmp_path, cpu_policy_inputs, disabled):
+    policy_type, payload = cpu_policy_inputs
+    policy = policy_type(tmp_path, device="cpu", disable_graph=disabled)
+    other = policy_type(tmp_path, device="cpu", disable_graph=not disabled)
+    assert policy.metadata["checkpoint_sha256"] == other.metadata["checkpoint_sha256"]
+    assert policy.metadata["denoising_steps"] == 10
+    (tmp_path / "adapter.safetensors").write_bytes(b"second adapter")
+    changed = policy_type(tmp_path, device="cpu", disable_graph=disabled)
+    assert policy.metadata["checkpoint_sha256"] != changed.metadata["checkpoint_sha256"]
     _, graph = policy.transform(payload)
     assert policy.metadata["graph_required"] is True
     assert policy.metadata["graph_disabled"] is disabled
     assert graph.valid.any().item() is not disabled
+
+
+def test_benchmark_sessions_isolate_graph_masks_and_noise_streams(tmp_path, cpu_policy_inputs):
+    policy_type, payload = cpu_policy_inputs
+    policy = policy_type(tmp_path, device="cpu")
+    model = policy.model
+    model.grounded_actions.return_value = torch.zeros(1, policy.metadata["action_horizon"], 32)
+    before = torch.get_rng_state()
+    on = policy.benchmark_session(7, False)
+    off = policy.benchmark_session(7, True)
+    assert on.model is off.model is model
+    assert on._lock is off._lock is policy._lock
+
+    def draw(session):
+        session.infer(payload)
+        call = model.grounded_actions.call_args
+        assert call.args[2].valid.any().item() is not session.metadata["graph_disabled"]
+        return call.kwargs["noise"]
+
+    first, second = draw(on), draw(on)
+    assert not torch.equal(first, second)
+    assert torch.equal(first, draw(off))
+    assert not torch.equal(first, draw(policy.benchmark_session(8, True)))
+    assert torch.equal(second, draw(off))
+    assert torch.equal(first, draw(policy.benchmark_session(7, False)))
+    assert torch.equal(before, torch.get_rng_state())
+    assert "inference_seed" not in policy.metadata
+    assert draw(policy) is None
+
+
+def test_benchmark_websocket_matches_freshly_seeded_native_pi0(tmp_path, training_config):
+    from websockets.asyncio.server import serve
+
+    from grounded_vla.backends.openpi import OpenPiTransport, PolicyBackendError
+    from grounded_vla.benchmarks.graph_session import session_path
+    from grounded_vla.training.inference import TrainedPi0Policy
+    from grounded_vla.training.serve import _benchmark_server
+    from grounded_vla.training.train import run
+
+    checkpoint = run(training_config, stop_after=1)
+    policy = TrainedPi0Policy(checkpoint, device="cpu", num_steps=2)
+    payload = _policy_payload(tmp_path, policy.meta)
+    expected = {}
+    for disabled in (False, True):
+        fixed = TrainedPi0Policy(checkpoint, device="cpu", num_steps=2, disable_graph=disabled)
+        torch.manual_seed(7)
+        expected[disabled] = fixed.infer(payload)["actions"]
+
+    def check(uri):
+        with pytest.raises(PolicyBackendError):
+            OpenPiTransport(uri)
+        for disabled in (False, True, False):
+            with OpenPiTransport(uri + session_path(7, disabled)) as client:
+                assert client.metadata["graph_disabled"] is disabled
+                assert client.metadata["inference_seed"] == 7
+                np.testing.assert_array_equal(client.infer(payload)["actions"], expected[disabled])
+
+    async def listen():
+        server = _benchmark_server(policy, "127.0.0.1", 0)
+        async with serve(server._handler, "127.0.0.1", 0, compression=None) as transport:
+            port = transport.sockets[0].getsockname()[1]
+            await asyncio.to_thread(check, f"ws://127.0.0.1:{port}")
+
+    asyncio.run(listen())
 
 
 def test_stats_are_train_only_and_chunks_do_not_cross_episodes(episodes, tokenizer_file):

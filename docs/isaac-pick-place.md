@@ -14,6 +14,7 @@ and evaluates measured release at the goal. It is not RGB perception.
 | `tasks/pick_place.py` | Bounded regrasp selection and measured-position inspection holds |
 | `pick_place_cli.py` | Native scene/policy/critic/recording integration |
 | `benchmarks/isaac_pick_place.py` | Raw-measurement evaluator and all-attempt result aggregation |
+| `benchmarks/graph_benchmark.py` | Multi-seed trial planning, process supervision and paired evaluation |
 
 The benchmark lives under `benchmarks` because `grounded_vla.evaluation` already
 names the existing symbolic evaluation module.
@@ -350,12 +351,68 @@ audits and older records without the required metadata remain in the overall
 counts. No matched pairs produces an empty group list. The paired rates
 describe the matched subset only.
 
+## Run a multi-seed graph benchmark
+
+First calibrate the scene and run the policy check with an ordinary server.
+Then start a dedicated benchmark server in the training environment. It loads
+the canonical checkpoint once. Keep the server on a trusted network.
+
+~~~bash
+grounded-vla-serve /absolute/path/to/checkpoint --graph-benchmark
+~~~
+
+In the Isaac environment, run the following command after adjusting the scene,
+task and shift settings. Add `--dry-run` to validate the configs and print the
+plan without opening a connection, starting Isaac or creating any files.
+
+~~~bash
+grounded-vla-benchmark-pick-place \
+  configs/isaac-pick-place.example.json configs/pick-place.example.json \
+  --uri ws://localhost:8000 --no-critic --seeds 0 1 2 \
+  --scenarios nominal target-shift --perturb-step 10 --shift-metres 0.08 \
+  --execute-steps 3 --max-steps 4000 --out runs/graph-benchmark
+~~~
+
+This schedules 12 episodes, one graph-on and one graph-off run per seed in
+each scenario. Both scenarios run by default. Choose distinct unsigned 32-bit
+seeds and a fresh output directory. Use the same critic, guard and control
+options as for a single rollout. The symbolic executor remains active.
+
+The runner checks both server routes before starting Isaac. Each episode runs
+in a fresh process with its own WebSocket connection. Before any action, the
+worker checks the server's checkpoint and settings against the plan. The server
+uses the seed in the connection path to initialize an independent PyTorch
+generator. Corresponding inference requests start with the same Gaussian noise
+in both modes, even when earlier episodes used different numbers of requests.
+The same seed also selects the shift direction. Nominal scene geometry stays
+fixed. All inference seeds share a single training checkpoint.
+
+The dedicated server accepts only benchmark paths and uses the pinned OpenPI
+WebSocket handler. Omit `--inference-seed`, `--disable-graph` and `--zero-noise`
+in this mode. Use the ordinary server for single rollouts and policy checks.
+
+Each episode has a wall-clock limit of 3600 seconds including Isaac startup
+and shutdown. Change it with `--episode-timeout`. The separate `--timeout`
+applies to individual policy requests. The runner continues after a worker
+failure or timeout without retrying the episode.
+
+- `manifest.json` lists planned directories and records exit codes and timeouts.
+- The runner writes `result.json` in each episode directory before launching
+  Isaac. An interrupted worker can leave an incomplete result. Planned episodes
+  that never started have no result file.
+- `comparison.json` contains the [verified paired report](#compare-graph-enabled-and-disabled-runs)
+  for every started episode. The command exits nonzero for execution errors
+  or unpaired attempts. A measured task failure is a valid benchmark outcome.
+
+After a hard interruption, wait for all workers to stop and rebuild the report
+with `grounded-vla-evaluate-pick-place runs/graph-benchmark/*/result.json --compare-graph --out runs/recovered.json`.
+
 ## CPU checks and native validation boundary
 
 ~~~bash
 # Separate CPU development environment (not Isaac's bundled environment).
 python -m pip install -e '.[dev,learning,simulation]' safetensors sentencepiece
-python -m pytest -q tests/test_pick_place.py tests/test_pick_place_*check.py \
+python -m pytest -q tests/test_pick_place.py tests/test_pick_place_*check.py tests/test_graph_benchmark.py \
   tests/test_belief_executor.py \
   tests/test_isaacsim.py tests/test_conditioned_critic.py
 ~~~

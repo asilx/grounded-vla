@@ -66,6 +66,12 @@ Use `--compare-graph` to [compare graph-enabled and disabled runs](docs/isaac-pi
 of the same checkpoint. It replays measurements, reports paired success rates
 and their difference, and explains which attempts could not be matched.
 
+To [run paired trials across seeds](docs/isaac-pick-place.md#run-a-multi-seed-graph-benchmark),
+start `grounded-vla-serve CHECKPOINT --graph-benchmark` and use
+`grounded-vla-benchmark-pick-place` in the Isaac environment. The runner checks
+both graph modes, starts each episode in a fresh process and scores the recordings.
+Use `--dry-run` to preview the plan on a CPU.
+
 Docker setup: [two-container build and run instructions](docs/docker.md).
 `Dockerfile.train` includes π0 and ViT training/serving;
 `Dockerfile.isaacsim` uses the official NVIDIA runtime for simulation and online

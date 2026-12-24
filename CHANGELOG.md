@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — multi-seed graph benchmark
+
+- Add `grounded-vla-benchmark-pick-place` to run matched graph conditions for
+  each requested seed and scenario, then replay every started attempt.
+- Add an opt-in `grounded-vla-serve --graph-benchmark` mode that shares the
+  loaded checkpoint and gives each connection an independent Gaussian noise
+  stream. Existing fixed-mode servers keep their previous defaults.
+
 ## Unreleased — paired graph comparison
 
 - Add `grounded-vla-evaluate-pick-place --compare-graph` to replay measurements

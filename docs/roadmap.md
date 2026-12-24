@@ -14,10 +14,10 @@ priority is correct evidence, durable outputs, and reproducible scoring.
 | --- | --- | --- |
 | P0 | Inconclusive contact or slip could retain old placement credit; NumPy booleans could crash JSON saving | Fixed and covered by regressions, including successful and interrupted CLI artifact writes |
 | P1 | Aggregation trusted stored success flags; saved raw samples had no replay command or integrity check | Implemented optional raw replay, protocol version, digests/counts and scenario/source groups; failed records remain in totals |
-| P1 | Clean-checkout tests could not import experiment sources stored only in ZIP | Pytest imports the archived sources. The CPU suite passes 243 tests and skips four that require OpenPI |
+| P1 | Clean-checkout tests could not import experiment sources stored only in ZIP | Pytest imports the archived sources. See the [CPU and OpenPI checks](validation.md) |
 | P1 — next | Native contact APIs, scene configuration and compatible trained policy are still unvalidated together | Calibrate the [initial scene](isaac-pick-place.md#check-the-initial-scene) on Isaac GPU, then [check the first grounded proposal](isaac-pick-place.md#check-the-first-policy-proposal) without applying it. Run nominal and displaced-target episodes and verify the raw records for every attempt |
-| P2 | No matched evidence of benefit from the graph/critic on real demonstrations | The [paired graph evaluator](isaac-pick-place.md#compare-graph-enabled-and-disabled-runs) now checks matched recordings. Collect native runs, compare graph settings on the same checkpoint, then test direct VLA and critic baselines separately |
-| P2 | No current GitHub Actions workflow; existing repo-wide lint debt | Restore automated CPU checks and resolve the pre-existing 85 lint findings / 17 formatting failures without changing archived experiment semantics |
+| P2 | No matched evidence of benefit from the graph/critic on real demonstrations | Use the [multi-seed runner](isaac-pick-place.md#run-a-multi-seed-graph-benchmark) to collect and verify paired Isaac trials on a trained checkpoint. Review unmatched attempts, then test direct VLA and critic baselines separately |
+| P2 | No current GitHub Actions workflow; existing repo-wide lint debt | Restore automated CPU checks and resolve the [remaining lint and formatting findings](validation.md) without changing archived experiment semantics |
 
 The CPU checks establish control-flow and scoring behavior, not native physics
 or pretrained policy performance. Full OpenPI validation, learned perception and

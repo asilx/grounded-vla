@@ -6,12 +6,14 @@ import argparse
 import hashlib
 import json
 import threading
+from copy import copy
 from pathlib import Path
 
 import numpy as np
 import torch
 from safetensors.torch import load_file
 
+from grounded_vla.benchmarks.graph_session import session_settings
 from grounded_vla.training.checkpoint import load_action_expert, load_action_io
 from grounded_vla.training.config import TrainConfig
 from grounded_vla.training.data import (
@@ -107,6 +109,7 @@ class TrainedPi0Policy:
         self.tokenizer = Pi0Tokenizer(tokenizer)
         self.device, self.num_steps, self.disable_graph = device, num_steps, disable_graph
         self.zero_noise = zero_noise
+        self._generator = None
         self._lock = threading.Lock()
         self.metadata = {
             "policy": "grounded-vla-pi0",
@@ -132,6 +135,15 @@ class TrainedPi0Policy:
             "action_encoding": action_encoding(self.meta),
             "control_period_seconds": self.meta["control_period_seconds"],
         }
+
+    def benchmark_session(self, seed, disabled):
+        """Share weights and the inference lock, but isolate each rollout's mask and RNG."""
+        session = copy(self)
+        session.disable_graph = disabled
+        session.zero_noise = False
+        session._generator = torch.Generator(device=self.device).manual_seed(seed)
+        session.metadata = {**self.metadata, **session_settings(seed, disabled)}
+        return session
 
     def transform(self, payload):
         state, images, masks = canonical_inputs(payload, self.meta["input_preset"])
@@ -170,6 +182,16 @@ class TrainedPi0Policy:
             obs, graph = self.transform(payload)
             if noise is None and self.zero_noise:
                 noise = torch.zeros((1, self.metadata["action_horizon"], 32), device=self.device)
+            elif noise is None and self._generator is not None:
+                # Match pinned pi0.sample_noise without consuming the process-wide RNG.
+                noise = torch.normal(
+                    0.0,
+                    1.0,
+                    size=(1, self.metadata["action_horizon"], 32),
+                    dtype=torch.float32,
+                    device=self.device,
+                    generator=self._generator,
+                )
             noise = noise.to(self.device) if noise is not None else None
             result = self.model.grounded_actions(
                 torch.device(self.device), obs, graph, noise=noise, num_steps=self.num_steps
